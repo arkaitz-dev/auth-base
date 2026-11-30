@@ -6,7 +6,7 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
-## 0.20.0 — unreleased
+## 0.20.0 — 2026-11-30
 
 - **Changed:** the standard pages' title is an `h1`, no longer an `h2` (`h1.ab-title`). It
   was an `h2` for a shell whose header held the page's `h1`; a header that is a bar of links,
