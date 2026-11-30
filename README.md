@@ -31,7 +31,7 @@ test belongs in the host.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/auth-base {:mvn/version "0.18.0"}
+dev.arkaitz/auth-base {:mvn/version "0.20.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/auth-base {:git/url "https://github.com/arkaitz-dev/auth-base"
@@ -187,7 +187,7 @@ which belongs to your stack, so your login view emits the field.
 
 ```clojure
 {:deps {dev.arkaitz/web-base  {:mvn/version "0.21.0"}
-        dev.arkaitz/auth-base {:mvn/version "0.18.0"}}}
+        dev.arkaitz/auth-base {:mvn/version "0.20.0"}}}
 ```
 
 ```clojure
@@ -231,7 +231,7 @@ out everywhere, under a `:revoke-path` — while an anonymous one shows a link t
 - `--ab-*` properties and the `ab-*` classes in your own `:stylesheets`, linked after
   `ab.css`. The markup is `section.ab.ab-state-<state>` with `data-ab-state` (`form`,
   `sent`, `spent`, `limited`, `confirm`, and `identifiers`, `attach-confirm`,
-  `attach-elsewhere` under an `:identifiers-path`) holding `.ab-title`, `.ab-notice`
+  `attach-elsewhere` under an `:identifiers-path`) holding `h1.ab-title` (the page's one h1, since 0.20.0), `.ab-notice`
   (`-ok`/`-error`), `.ab-form`, `.ab-label`, `.ab-input`, `.ab-submit` and `.ab-note`;
   `.ab-sign-out` with `.ab-everywhere`, and `.ab-sign-in`. No inline style, so a CSP's
   `style-src 'self'` refuses nothing;

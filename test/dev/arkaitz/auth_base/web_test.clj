@@ -196,7 +196,7 @@
 
 (deftest the-hosts-dictionary-wins-key-by-key-and-locale-by-locale
   (let [{:keys [app]} (host)
-        title (fn [lang] (second (re-find #"<h2 class=\"ab-title\">([^<]*)</h2>"
+        title (fn [lang] (second (re-find #"<h1 class=\"ab-title\">([^<]*)</h1>"
                                           (:body (:response (wbt/visit (wbt/browser app) :get "/login" nil
                                                                        {:headers {"accept-language" lang}}))))))
         label (fn [lang] (second (re-find #"<label class=\"ab-label\"[^>]*>([^<]*)</label>"
@@ -227,7 +227,7 @@
                           :plugins [(web/plugin ceremony {:layouts [layout]})]})
         body (:body (:response (wbt/visit (wbt/browser app) :get "/login" nil {:headers {"accept-language" "es"}})))]
     (is (= ["en" "Sign in"] [(second (re-find #"<html lang=\"([^\"]*)\"" body))
-                             (second (re-find #"<h2 class=\"ab-title\">([^<]*)</h2>" body))]))))
+                             (second (re-find #"<h1 class=\"ab-title\">([^<]*)</h1>" body))]))))
 
 (deftest a-host-whose-default-locale-the-dictionary-lacks-reads-english-not-nothing
   (let [ceremony (auth/ceremony {:store (auth/in-memory-store) :deliver! (fn [_ _])
@@ -236,8 +236,21 @@
                           :i18n    {:default-locale :fr :dict {:fr {:host {:x "y"}}}}
                           :plugins [(web/plugin ceremony {})]})
         body (:body (:response (wbt/visit (wbt/browser app) :get "/login")))]
-    (is (str/includes? body "<h2 class=\"ab-title\">Sign in</h2>")
+    (is (str/includes? body "<h1 class=\"ab-title\">Sign in</h1>")
         "a French host gets the English page until it translates it, never an empty one")))
+
+(deftest the-standard-pages-title-is-its-one-h1
+  ;; Inside web-base's shell, whose header holds no heading of its own: the page's h1 is
+  ;; auth-base's title, and there is no other.
+  (let [ceremony (auth/ceremony {:store (auth/in-memory-store) :deliver! (fn [_ _])
+                                 :link  {:base-url "https://x.test" :redeem-path "/login/redeem"}})
+        layout   (fn [{:keys [content request]}] (shell/page {:request request :content content}))
+        app  (wb/handler {:session {:key session-key} :i18n {:default-locale :en}
+                          :plugins [(web/plugin ceremony {:layouts [layout]})]})
+        body (:body (:response (wbt/visit (wbt/browser app) :get "/login")))]
+    (is (str/includes? body "data-ab-state=") "witness: the standard page was rendered")
+    (is (= ["<h1 class=\"ab-title\">Sign in</h1>"] (re-seq #"<h1\b[^>]*>[^<]*</h1>" body))
+        (str "the title is the page's one h1: " body))))
 
 (deftest the-confirmation-form-posts-to-the-link-itself
   (let [{:keys [app]} (host)

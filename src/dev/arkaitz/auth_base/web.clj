@@ -264,7 +264,8 @@
   [request state]
   (let [named (state-name state)]
     [:section {:class (str "ab ab-state-" named) :data-ab-state named}
-     [:h2.ab-title (t request (if (or (:identifiers? state) (:attach-confirm? state) (:attach-elsewhere? state))
+     ;; The page's own heading: the shell's header is a bar of links, which holds no h1.
+     [:h1.ab-title (t request (if (or (:identifiers? state) (:attach-confirm? state) (:attach-elsewhere? state))
                                 :addresses-title
                                 :title))]
      (cond

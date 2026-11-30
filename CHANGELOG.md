@@ -6,6 +6,16 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.20.0 — unreleased
+
+- **Changed:** the standard pages' title is an `h1`, no longer an `h2` (`h1.ab-title`). It
+  was an `h2` for a shell whose header held the page's `h1`; a header that is a bar of links,
+  as uikit-base's navbar, holds none, and the sign-in page had no `h1` at all. `ab.css` sets
+  no size on it, so it takes the host's `h1` size, as its own pages' titles do.
+
+**In your app:** a test that read `<h2 class="ab-title">` reads `<h1 class="ab-title">`; a
+stylesheet that sized `.ab-title` as an `h2` does so as an `h1`.
+
 ## 0.19.0 — 2026-11-06
 
 From what building `academy`, a sixth application, cost (its `FRICTION.md`).
