@@ -6,6 +6,17 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.0 — 2026-12-08
+
+- **Changed:** auth-base depends on web-base 0.31.0, where it named 0.22.0. Nothing of
+  auth-base changed, and its suite passes on both; the libraries are released together
+  while they are built, so each names the others' latest release rather than the oldest
+  that would do.
+
+**In your app:** a host on a web-base older than 0.31.0 that relied on auth-base to bring
+web-base in now gets 0.31.0, whose release assets are one stylesheet and one script: its
+template's 0.23.0 steps apply. A host that names web-base itself keeps the one it names.
+
 ## 0.20.0 — 2026-11-30
 
 - **Changed:** the standard pages' title is an `h1`, no longer an `h2` (`h1.ab-title`). It
