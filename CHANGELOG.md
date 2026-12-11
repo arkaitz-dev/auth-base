@@ -6,6 +6,13 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.1 — 2026-12-11
+
+- **Changed:** auth-base depends on web-base 0.31.1, where it named 0.31.0. Nothing of
+  auth-base changed, and its suite passes on it. 0.31.1 answers a path it cannot decode — a
+  malformed escape after a `;`, which Jetty lets through — with the base's own 400 page,
+  where the request had died at the adapter as a raw 500.
+
 ## 0.21.0 — 2026-12-08
 
 - **Changed:** auth-base depends on web-base 0.31.0, where it named 0.22.0. Nothing of
