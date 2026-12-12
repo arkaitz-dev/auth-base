@@ -31,7 +31,7 @@ test belongs in the host.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/auth-base {:mvn/version "0.21.0"}
+dev.arkaitz/auth-base {:mvn/version "0.21.1"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/auth-base {:git/url "https://github.com/arkaitz-dev/auth-base"
@@ -186,8 +186,8 @@ which belongs to your stack, so your login view emits the field.
 ## Installed in web-base: the standard pages
 
 ```clojure
-{:deps {dev.arkaitz/web-base  {:mvn/version "0.31.0"}
-        dev.arkaitz/auth-base {:mvn/version "0.21.0"}}}
+{:deps {dev.arkaitz/web-base  {:mvn/version "0.31.1"}
+        dev.arkaitz/auth-base {:mvn/version "0.21.1"}}}
 ```
 
 ```clojure
