@@ -6,6 +6,12 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.3 — unreleased
+
+- **Changed:** auth-base depends on web-base 0.32.2, where it named 0.32.0. Nothing of
+  auth-base changed, and its suite passes on it. 0.32.2 bundles a release's script without
+  its members' comment lines.
+
 ## 0.21.2 — 2026-12-12
 
 - **Changed:** auth-base depends on web-base 0.32.0, where it named 0.31.1. Nothing of
