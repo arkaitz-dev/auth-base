@@ -6,6 +6,13 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.6 — unreleased
+
+- **Changed:** auth-base depends on web-base 0.33.0, where it named 0.32.4. Nothing of
+  auth-base changed, and its suite passes on it. 0.33.0 serves SVG by directory: every file
+  under `svg/<group>/` of an asset root is a drawing, each group one sprite that
+  `wb/svg-href` refers to, and a release cuts each to what the host draws.
+
 ## 0.21.5 — 2026-12-20
 
 - **Changed:** auth-base depends on web-base 0.32.4, where it named 0.32.3. Nothing of
