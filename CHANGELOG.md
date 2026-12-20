@@ -6,6 +6,13 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.7 — unreleased
+
+- **Changed:** auth-base depends on web-base 0.34.0, where it named 0.33.0. Nothing of
+  auth-base changed, and its suite passes on it. 0.34.0 serves each SVG group outside
+  `svg/icons/` as a stack of views a page draws with an `<img>`, so its gradients, clips,
+  masks and patterns draw in WebKit too; icons are unchanged.
+
 ## 0.21.6 — 2026-12-20
 
 - **Changed:** auth-base depends on web-base 0.33.0, where it named 0.32.4. Nothing of
