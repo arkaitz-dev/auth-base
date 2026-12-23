@@ -6,6 +6,12 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.8 — unreleased
+
+- **Changed:** auth-base depends on web-base 0.34.1, where it named 0.34.0. Nothing of
+  auth-base changed, and its suite passes on it. 0.34.1 stops a native binary answering
+  `GET /wb/svg` with a listing of its sprites' names.
+
 ## 0.21.7 — 2026-12-22
 
 - **Changed:** auth-base depends on web-base 0.34.0, where it named 0.33.0. Nothing of
