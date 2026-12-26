@@ -6,6 +6,13 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.21.11 — unreleased
+
+- **Changed:** auth-base depends on web-base 0.37.0, where it named 0.36.0. Nothing of
+  auth-base changed, and its suite passes on it. 0.37.0 answers 400 to a request holding a NUL
+  character, which was a 500 on PostgreSQL: nothing to do in a form; refuse one yourself where
+  you parse a JSON body, answer a `:sessionless` route or read a cookie of your own.
+
 ## 0.21.10 — 2026-12-26
 
 - **Changed:** auth-base depends on web-base 0.36.0, where it named 0.35.0. Nothing of
