@@ -14,6 +14,13 @@ else. It is the other half of the seam `web-base` §5 leaves empty: that library
 
 ## Project state
 
+**0.22.0: passkeys** (SPEC §19). `passkey` verifies, `store/Passkeys` keeps, `ceremony` acts,
+`public/passkey.js` asks the browser. The verifier's proof is `webauthn_vectors.edn` — the
+W3C's vectors and answers captured from Chrome, Safari and Firefox — and never
+`testing/authenticator`, which shares its mistakes. The script has no test of its own in the
+suite: after touching it, walk the demo in Chrome with a virtual authenticator (CDP
+`WebAuthn.addVirtualAuthenticator`): add, sign out, sign in, remove, cancel.
+
 **0.9.0 (2026-09-29): a web-base plugin.** `dev.arkaitz.auth-base.web` — the standard
 sign-in and sign-out, brandable through `--ab-*`/`--wb-*` tokens, `ab-*` classes and
 `:ab/` dictionary keys in English and Spanish — installed with one line of web-base

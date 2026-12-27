@@ -19,6 +19,19 @@ the README says "since" beside the behaviour. Every release is on Clojars as
   when it fails before taking it. An account that appears just as the link is taken,
   made by somebody else, is not signed in by it: that link is spent and the next one works.
 - **Added:** `auth/redeem-detail!`, on the facade.
+- **Added: passkeys.** `:passkeys {:name "Shop"}` in the ceremony lets a person with an
+  account add one and sign in with it. Off by default, and nothing of a host that leaves it
+  off changes but the two points below. Before turning it on, read "Passkeys" in the README:
+  it needs `:notify!` and `:identifiers-path`, it is tied to the domain of `:base-url`, it is
+  not a second factor, and `revoke!` does not remove them, which `auth/remove-passkeys!` does.
+- **To notice:** three migrations more, 012 to 014, which every host's next boot applies,
+  passkeys or not; `auth-jdbc/ddl` holds the same. `check!` does not ask for their tables,
+  and `auth-jdbc/check-passkeys!` does.
+- **Changed:** the standard addresses page has styles for its list, which had none: its
+  addresses lose their bullets and each "Remove" sits at the end of its line, drawn lighter.
+  A host that styles `.ab-list`, `.ab-item`, `.ab-primary` or `.ab-remove` itself still wins.
+- **Added:** `auth-web/passkey-button` and `passkeys-section`, for a host's own views, and
+  `testing/authenticator`, `make-passkey` and `sign-with-passkey`.
 
 ## 0.21.11 — 2026-12-26
 

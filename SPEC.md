@@ -262,8 +262,8 @@ be retried (§17).
 most once" is the whole security of a link that travels by email, and a store that
 reads and then deletes has a window.
 
-Beside it, `Challenges` is required (§10), and `Identifiers` (§18) and `Peek` (§10) are
-optional.
+Beside it, `Challenges` is required (§10), and `Identifiers` (§18), `Peek` (§10) and
+`Passkeys` (§19) are optional.
 
 **An in-memory implementation ships with the library**, so the harness runs with no
 infrastructure at all — exactly as web-base ships Ring's `cookie-store` so its demo
@@ -570,7 +570,7 @@ unchanged.
   answered by §12.
 - **Everything about the link's mechanics**: expiry, token format, what a
   second attempt on a spent link says, what a failed delivery shows the person.
-- **The second factor**, named as in scope by the first consumer and designed nowhere.
+- **The second factor** — which a passkey as §19 has it is not — named as in scope by the first consumer and designed nowhere.
 - **A second identifier for the same subject** — a person who signs in by email and later
   wants a mobile, or another address, as the same account. Not the second factor above:
   that is a second step to enter, this is a second way in. **Decided with the user
@@ -765,3 +765,65 @@ decided on 2026-10-03.
 **Known consequence for hosts.** A host that matches something by `identifier-for` — the
 primary — will not match an attached address: `demo-ledger`'s invitations are one.
 
+## 19 · Passkeys — designed 2026-12-27
+
+The second implementation of §6: a person with an account adds a passkey and signs in with
+it. **It is not a second factor.** The link by mail stays, so an account is still worth what
+its mailbox is worth; what a passkey buys is speed, and a credential that cannot be phished.
+
+**Decided with the user, 2026-12-27:** passkeys survive the removal of an address **and**
+"sign out everywhere"; the page lists them with their date and one button that removes them
+all, and the notice of a removed address says how many remain.
+
+**Out:** prompting inside the address field (a stored challenge for every anonymous visit),
+accounts without an address, turning the link off, attestation, names for passkeys, a
+second factor, one passkey over several domains.
+
+**How it is built:**
+
+- **The verification is ours, over `java.security` alone**, and the cryptography is not:
+  `passkey` checks what the specification asks of a relying party and calls `Signature`.
+  The libraries that do it bring a JSON codec, a CBOR one and more to every host, which §3
+  refuses. It can be small because the browser hands over the public key and the
+  authenticator data already apart, so there is no CBOR, and because attestation is asked
+  of nobody. `clientDataJSON` is read by its exact prefix, as the specification's own
+  "limited verification algorithm" does, so there is no JSON either. It is proved against
+  the W3C's published vectors and answers captured from three browsers, never against our
+  own authenticator alone, which would share its mistakes.
+- **What is checked.** Both acts: the type, the challenge, the origin, not cross-origin,
+  the relying party's hash, presence **and verification**, and the backup flags' consistency.
+  Adding: the credential id inside the signed data is the posted one, the algorithm is ES256
+  or RS256 and the key is one of its kind, on P-256, or of 2048 to 4096 bits. Signing in: the user
+  handle is the holder's, and the signature, by the algorithm **stored** and never the
+  request's. A counter that does not move on is a warning and not a refusal, which would let
+  whoever copied a passkey lock its owner out.
+- **Challenges** live in a table of their own: in `login_challenge` one could be redeemed as
+  a link. They are minted only by a POST, under the source's limit, counted apart from the
+  links'. One for adding is bound to the subject and to the generation of the session that
+  asked. They are not bound to the browser: the origin is in what is signed, and only this
+  site's pages, or its server, hand one out.
+- **Signing in** types no address, so it says nothing of who has an account: the browser is
+  handed no list, and every failure is one same answer (§11). It never registers anybody,
+  and asks that the holder's main address still sign them in. The generation is read before
+  the passkey's use is recorded, and that record is a conditional write: so a removal or a
+  revocation that races a sign-in ends its session, or stops it.
+- **Adding** needs a live and recent session (§18), as adding an address does. The passkey
+  is written only while the subject is at the session's generation, in a transaction that
+  holds that generation's row: a passkey outlives a revocation, so one added by a session
+  just revoked would be its way back in. **Every address is told**, and not the main one
+  alone, since whoever holds that mailbox may be who added it.
+- **Removing** them moves the generation and deletes in **one act of the store**. As two, in
+  either order, a session of before could add a passkey between them, or one of these sign
+  in at the new generation and add another — found by the panel, reproduced, and closed by
+  making it one. The browser that asked is kept, as §18's removal does.
+- **The relying party** is `:base-url`'s host, and the origin is that URL as a browser
+  spells it; a URL no browser would make a passkey for is refused at construction rather
+  than at somebody's click. Another domain orphans every passkey, and so would another
+  derivation of the user handle, which is therefore a stored value.
+- **The page** offers the button only where a script has found support. The script asks for
+  a challenge with the form's own fields, prompts, and then posts an ordinary form, so the
+  answer is a redirect as any other, and nothing of the page depends on JavaScript but the
+  button. Safari and Firefox prompt after that request without asking for a second click:
+  tried on both before it was built, since it is where a browser could have refused.
+- **What a bare Ring host brings** is what it already must: the CSRF check on every POST.
+  Without it, another site could sign somebody in as the attacker.

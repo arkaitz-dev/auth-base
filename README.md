@@ -31,7 +31,7 @@ test belongs in the host.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/auth-base {:mvn/version "0.21.11"}
+dev.arkaitz/auth-base {:mvn/version "0.22.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/auth-base {:git/url "https://github.com/arkaitz-dev/auth-base"
@@ -91,6 +91,7 @@ what each of those lines means and what to change.
 - **A bootstrap list**: identities that exist before any data does, passed in as data.
 - **A store port** with an in-memory implementation, so nothing needs infrastructure.
 - **A `401` with `WWW-Authenticate`**, for a host mounting it behind an API.
+- **Passkeys** beside the link, for a host that turns them on (since 0.22.0).
 - **Standard pages** as a web-base plugin: sign in, the link sent, spent or refused,
   the confirmation, sign out and sign out everywhere — every word a dictionary key,
   every colour a token.
@@ -187,7 +188,7 @@ which belongs to your stack, so your login view emits the field.
 
 ```clojure
 {:deps {dev.arkaitz/web-base  {:mvn/version "0.37.0"}
-        dev.arkaitz/auth-base {:mvn/version "0.21.11"}}}
+        dev.arkaitz/auth-base {:mvn/version "0.22.0"}}}
 ```
 
 ```clojure
@@ -540,6 +541,75 @@ In a host's tests, `(testing/attach browser "bob@x.test" read-token)` adds an ad
 way a person does — the page, the form, the link opened and pressed — and throws, naming
 where it landed, unless the address was added.
 
+## Passkeys (since 0.22.0)
+
+A person with an account adds a passkey — a fingerprint, a face, a security key — and
+signs in with it from then on, without waiting for a mail. One key on the ceremony turns
+them on; they need the addresses page of the section above, where they are added:
+
+```clojure
+(auth/ceremony {… :passkeys {:name "Shop"}      ; what the device shows
+                  :notify!  …                   ; as above: every address hears of one added
+                  :link     {:base-url "https://shop.example" …}})
+
+(auth-web/plugin ceremony {… :identifiers-path "/addresses"})
+
+(auth-jdbc/check! ds)
+(auth-jdbc/check-passkeys! ds)                  ; at boot, beside it
+```
+
+The plugin brings the routes, the button under the sign-in form, the section of the
+addresses page and `/ab/passkey.js`. There is no new dependency: the verification is this
+library's, over the JVM's own `Signature`, for ES256 and RS256.
+
+**What it is, and what it is not.** It is a quicker way in, and one that cannot be
+phished: a browser signs for your domain and for no other. **It is not a second factor**:
+the link by mail stays, so an account is still worth what its mailbox is worth. Nobody
+registers with one, and it always asks for the person — the PIN, the finger — and not only
+for the device.
+
+**What ends one.** Passkeys outlive "sign out everywhere" and the removal of an address:
+somebody who lost a mailbox still gets in. The page lists them by the day they were added,
+and one button removes them all and ends every other session; the notice of a removed
+address says how many still sign in, and one that was added is told to **every** address.
+For somebody who writes to you having lost a device, `(auth/remove-passkeys! ceremony
+subject request)` does what the button does: **`auth/revoke!` alone does not remove them.**
+
+**Before you turn them on:**
+
+- `:base-url` is what they are made for. **Changing the domain leaves every passkey
+  useless**, and its owner signs in by link and adds another. With passkeys on, a
+  `:base-url` no browser would make one for is refused at construction: an IP address, or
+  plain `http` anywhere but `localhost`.
+- The button is hidden until the script finds a browser that has passkeys, so without
+  JavaScript the page is the one it was. Under a CSP of your own, `connect-src 'self'` (or
+  the `default-src` that covers it) lets the script ask for its challenge.
+- Asking for a challenge goes through the same `:rate-limit` as asking for a link, counted
+  apart. A person who cancels has asked for one, and an office behind one address shares
+  the allowance: five in fifteen minutes, the plugin's default, is little for many people.
+- **A sign-in view of your own** draws the button with `(auth-web/passkey-button request
+  state)`, and may read `:passkey-failed?`. An addresses page of your own draws the section
+  with `(auth-web/passkeys-section request state)`; its state also carries
+  `:passkey-added?`, `:passkeys-removed?` and `:passkey-failed?`. Without them your view is
+  what it was, and nobody is offered one.
+- **A `:notify!` of your own words** has two more kinds, `:passkey-added` and
+  `:passkeys-removed`, and `:ab/passkeys`, how many there are, on the first and on
+  `:detached`. `auth-web/mail` writes them all.
+- **A bare Ring host** mounts `:passkey-challenge`, `:passkey-sign-in`,
+  `:passkeys-challenge`, `:passkeys-add` and `:passkeys-remove` of `auth/handlers`, all
+  POST, behind its own CSRF, and serves the script and the markup of `passkey-button`.
+- **A store of your own** implements `store/Passkeys`; `auth-jdbc/store` and the in-memory
+  one have it, and migrations 012-014 bring its tables.
+- A WARN that a counter "did not move on" may mean a passkey was copied. It is not refused:
+  whoever copied it could lock its owner out. Remove theirs and tell them.
+
+In a host's tests, `testing/authenticator` is a device: `make-passkey` and
+`sign-with-passkey` answer what the script would post. They prove your wiring, not the
+verification, which this library's own suite checks against the W3C's vectors and answers
+captured from Chrome, Safari and Firefox.
+
+## Addresses, accounts and tokens
+
 **One mailbox, one account** (since 0.17.0). The default `normalise` trims, applies NFC,
 lower-cases under `Locale/ROOT`, and writes each `xn--` label of the domain in Unicode,
 so `ana@ñandú.es` typed composed, typed decomposed, or typed as `ana@xn--and-6ma2c.es`
@@ -577,7 +647,8 @@ sign-in's 429 uses.
   (bump-generation! [store subject]))
 ```
 
-`store/Challenges` is required too, and `store/Identifiers` and `store/Peek` are optional;
+`store/Challenges` is required too, and `store/Identifiers`, `store/Peek` and
+`store/Passkeys` are optional;
 their docstrings say what each buys. `Peek` is one read, `(challenge-identifier store
 token)`, and without it a "sign out everywhere" that lands in the middle of a redemption
 does not end the session being born.
@@ -693,7 +764,8 @@ something to name when there is no local identity at all.
 | `:deliver!` | `(fn [identifier link])` (required, or the next); in development, `dev.arkaitz.auth-base.console/deliver!` prints the link — never in production, where it would put a credential in the logs |
 | `:deliver-with-request!` | `(fn [identifier link request])`, in place of `:deliver!` (since 0.7.0): the request that asked for the link, so the message speaks its language (`:wb/locale`, `:wb/tr`). Take what you need from it; do not log or keep it, since it carries the cookie and the session |
 | `:link` | `{:base-url "https://host" :redeem-path "/entrar"}` (required), and `:attach-path` for a second identifier (since 0.13.0) |
-| `:notify!` | `(fn [identifier message request])`, the attach link and the notices to the main address (since 0.13.0); needed only for a second identifier |
+| `:notify!` | `(fn [identifier message request])`, the attach link and the notices to the main address (since 0.13.0); needed for a second identifier and for passkeys |
+| `:passkeys` | `{:name "Shop"}`, the name a device shows: people may add passkeys and sign in with them (since 0.22.0; default none). Needs `:notify!`, a store with `Passkeys`, a `:base-url` a browser makes them for, and the handlers' `:identifiers-path` |
 | `:ttl-ms` | how long a challenge lives (default 15 minutes) |
 | `:clock` | `(fn [])` → epoch milliseconds (default the system clock) |
 | `:bootstrap` | identifiers that hold no record and may still enter |
