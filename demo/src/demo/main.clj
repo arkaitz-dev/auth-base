@@ -34,6 +34,7 @@
     (println (str "  Demo on " base))
     (println "  accounts:  ada@example.test, alan@example.test")
     (println "  bootstrap: root@example.test (no record anywhere)")
-    (println "  anything else is unknown, and answers exactly the same\n")
+    (println "  anything else is unknown: the page answers exactly the same and a link is")
+    (println "  printed, but opening it signs nobody in\n")
     (wb/start (app/handler ceremony {:session-key key* :secure? false}) {:port port})
     @(promise)))
