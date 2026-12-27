@@ -262,8 +262,11 @@ be retried (§17).
 most once" is the whole security of a link that travels by email, and a store that
 reads and then deletes has a window.
 
-Beside it, `Challenges` is required (§10), and `Identifiers` (§18), `Peek` (§10) and
-`Passkeys` (§19) are optional.
+`bump-generation!` moves the generation **by one** (said here since 0.23.0; both shipped
+stores always did): `re-establish` tells by it whether anybody else moved it meanwhile.
+
+Beside it, `Challenges` is required (§10), and `Identifiers` (§18), `AttachAt` (§18),
+`Peek` (§10) and `Passkeys` (§19) are optional.
 
 **An in-memory implementation ships with the library**, so the harness runs with no
 infrastructure at all — exactly as web-base ships Ring's `cookie-store` so its demo
@@ -720,7 +723,7 @@ decided on 2026-10-03.
   rolling deploy is not refused for ever.
 - **Port.** A third protocol beside `Store` and `Challenges`, required only by the attach
   ceremony; `Store` is not extended, which would fail at the first call in any store
-  written before it.
+  written before it. `AttachAt` (0.23.0) is a protocol of its own for the same reason.
 - **The attach link** lives in a table of its own, `identifier_challenge (token, subject,
   generation, identifier, expires_at)`, which the sign-in redemption cannot see: an
   attach link redeemed as a sign-in finds nothing, rather than registering a stranger
@@ -729,6 +732,15 @@ decided on 2026-10-03.
   another browser is not spent, an intercepted one attaches nothing to anybody else, and
   one issued before "sign out everywhere" is dead. `revoke!` drops a subject's attach
   links too, and the expired ones are reclaimed beside the others.
+- **The address is written only while the subject is at the generation its link was taken
+  at** (amended 2026-12-27, 0.23.0), in a transaction that holds that generation's row, as
+  a passkey is (§19). As two acts, a revocation landing between them ended the session and
+  left the address it was planting. Now the link is spent and nothing is attached. Over a
+  store without `AttachAt` that moment stays open. **Left as they are:** an address attached
+  just *before* a revocation survives it, by the decision above; one attached during it may
+  keep a sign-in link nobody dropped, which gives its holder nothing they could not ask for
+  again; and a session just revoked may still have an attach link sent, which is good only
+  in a live session of that same subject, on a page that names the account.
 - **Recency** is a stamp of the ceremony's own, `:ab/signed-in-at`, written by
   `establish` with the ceremony's clock. Not web-base's `born-at`: it exists only under
   `:renew`, and any rotation resets it. A session without the stamp is not recent, so
@@ -738,7 +750,17 @@ decided on 2026-10-03.
   at most a new, empty account, as any unknown address does. The revocation follows
   whatever the drop did — a retry finds nothing left to detach — and the browser that
   asked is re-established at the generation that revocation moved to, never the latest,
-  so a "sign out everywhere" landing in between ends it too. **The primary is told of a
+  so a "sign out everywhere" landing in between ends it too. **One that landed before the
+  removal moved it ends it as well** (amended 2026-12-27, 0.23.0): the move must be the one
+  that follows the session's own generation, or somebody else revoked first, and a removal
+  must not bring back a session that had already been ended. So two removals sent at once
+  from one browser may sign it out. **And the removal looks a second time** once it has
+  revoked: a link that attaches the address again, sent while it was still attached, is good
+  until the revocation, and confirming it in that moment brought the address back under a
+  page that said it was gone. It is then removed again and the subject revoked once more,
+  the browser that asked included. There is no third look: it would take a sign-in, a mail
+  sent and its link confirmed between two statements. An address holding a NUL is answered as one nobody has,
+  without asking the store: PostgreSQL refuses the question. **The primary is told of a
   removal as of an attach** (added 2026-10-07 by the ceremony's panel, the same reason
   extended): a stolen session could otherwise remove the owner's other way in unseen.
 - **What the ceremony leaves to the handlers**, which they must not forget: the subject
@@ -815,7 +837,8 @@ second factor, one passkey over several domains.
 - **Removing** them moves the generation and deletes in **one act of the store**. As two, in
   either order, a session of before could add a passkey between them, or one of these sign
   in at the new generation and add another — found by the panel, reproduced, and closed by
-  making it one. The browser that asked is kept, as §18's removal does.
+  making it one. The browser that asked is kept, as §18's removal does, and ended as there
+  when somebody else revoked first.
 - **The relying party** is `:base-url`'s host, and the origin is that URL as a browser
   spells it; a URL no browser would make a passkey for is refused at construction rather
   than at somebody's click. Another domain orphans every passkey, and so would another

@@ -31,7 +31,7 @@ test belongs in the host.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/auth-base {:mvn/version "0.22.0"}
+dev.arkaitz/auth-base {:mvn/version "0.23.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/auth-base {:git/url "https://github.com/arkaitz-dev/auth-base"
@@ -188,7 +188,7 @@ which belongs to your stack, so your login view emits the field.
 
 ```clojure
 {:deps {dev.arkaitz/web-base  {:mvn/version "0.37.0"}
-        dev.arkaitz/auth-base {:mvn/version "0.22.0"}}}
+        dev.arkaitz/auth-base {:mvn/version "0.23.0"}}}
 ```
 
 ```clojure
@@ -449,7 +449,11 @@ in yourself, establish with the generation the redemption read, not with a later
 `(auth/re-establish response (:session request) move)` keeps the browser that asked
 signed in at that generation, while every other session ends: the "sign out my other
 devices" a host builds for a subject's own sessions (the plugin's `:revoke-path` is "sign
-out everywhere", this browser included). It refuses a move of another subject.
+out everywhere", this browser included). When somebody else revoked the subject first, so
+that the move does not follow the session's own generation, it ends the session instead
+(since 0.23.0): it had been signed out already. Two revocations in one request are
+therefore chained, the second over `(:session response)`, never over the request's session
+twice. It refuses a move of another subject.
 Generations are counters per subject, so another subject's number could be this
 session's own next one, and the session would outlive its own revocation.
 
@@ -514,7 +518,8 @@ and nobody else does. Opening the link names the account it would join before an
 is pressed. Adding tells the main address, and so does removing: an address survives
 "sign out everywhere", and one planted by a stolen session would otherwise be a way back
 in that nobody sees. Removing an address ends every other session of the subject and
-keeps the browser that removed it. The sign-in that creates an account lands on the page
+keeps the browser that removed it, unless a "sign out everywhere", or another removal,
+got in first: then that browser signs in again too (since 0.23.0). The sign-in that creates an account lands on the page
 with `?ab=welcome`, asking for another way in, with a link past it. The page and the
 attach link's two pages are drawn by `:identifiers-view`, `auth-web/view` unless you
 give one; your `:view` never sees them (since 0.19.0). One of your own is handed, for the
@@ -530,7 +535,8 @@ button posts to `:action`, and `{:attach-elsewhere? true :login …}`.
 `:notify!` is handed `{:ab/kind :attach-link :ab/link url}`, then `:attached` or
 `:detached` with `:ab/identifier`; `auth-web/mail` writes each in the request's language,
 from the `:ab/mail-attach-*`, `:ab/mail-attached-*` and `:ab/mail-detached-*` keys. A store
-of your own needs `store/Identifiers`; `auth-jdbc/store` and the in-memory one have it,
+of your own needs `store/Identifiers`, and wants `store/AttachAt` (see
+[The store port](#the-store-port)); `auth-jdbc/store` and the in-memory one have both,
 and migrations 007-011 bring its tables. A host matching something against a person — an
 invitation to an address — asks `(auth/identifiers-of ceremony subject)`, every address
 the subject signs in with; `identifier-for` names the main one alone. `(auth/account?
@@ -570,7 +576,8 @@ for the device.
 
 **What ends one.** Passkeys outlive "sign out everywhere" and the removal of an address:
 somebody who lost a mailbox still gets in. The page lists them by the day they were added,
-and one button removes them all and ends every other session; the notice of a removed
+and one button removes them all and ends every other session, this one too when somebody
+else signed the person out first; the notice of a removed
 address says how many still sign in, and one that was added is told to **every** address.
 For somebody who writes to you having lost a device, `(auth/remove-passkeys! ceremony
 subject request)` does what the button does: **`auth/revoke!` alone does not remove them.**
@@ -647,11 +654,16 @@ sign-in's 429 uses.
   (bump-generation! [store subject]))
 ```
 
-`store/Challenges` is required too, and `store/Identifiers`, `store/Peek` and
-`store/Passkeys` are optional;
-their docstrings say what each buys. `Peek` is one read, `(challenge-identifier store
-token)`, and without it a "sign out everywhere" that lands in the middle of a redemption
-does not end the session being born.
+`store/Challenges` is required too, and `store/Identifiers`, `store/AttachAt`,
+`store/Peek` and `store/Passkeys` are optional; their docstrings say what each buys. `Peek`
+is one read, `(challenge-identifier store token)`, and without it a "sign out everywhere"
+that lands in the middle of a redemption does not end the session being born. `AttachAt`
+(since 0.23.0) is one write, `(attach-identifier-at! store subject generation identifier)`,
+which attaches an address only while the subject is at that generation; without it, one
+being added at the moment of a "sign out everywhere" can still go in.
+
+**`bump-generation!` moves the generation by exactly one**, and answers where it moved to.
+Over a store that moves it by more, removing an address signs out the browser that asked.
 
 **`take-challenge!` must be atomic.** "Redeemed at most once" is the whole security of
 a secret that travels by email, and an implementation that reads and then deletes has a
@@ -855,7 +867,9 @@ name, where the one-argument form names this module's session scheme.
 **Tests.** `dev.arkaitz.auth-base.testing` (since 0.8.0) holds what every host wrote for
 itself: a `clock` the test moves with `advance!`, a `mailbox` with `deliver-into` as
 `:deliver!` and `token-of`/`last-link` to read what was sent, the `recording` store that
-shows what the ceremony asked, and `view-states`, the five states to render your view
+shows what the ceremony asked — an address being added is `:attach-identifier-at!` over a
+store with `Peek` and `AttachAt`, which the shipped ones have, and that is the name to forbid (since
+0.23.0) — and `view-states`, the five states to render your view
 with. Since 0.9.0 it walks the pages as a person does, over web-base's test browser:
 `(abt/sign-in browser "ada@x.test" (abt/mailbox-reader ceremony box))` — login page,
 form, link opened, its button pressed — throwing, with the identifier and where the

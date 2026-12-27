@@ -6,6 +6,31 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.23.0 — unreleased
+
+- **Changed:** `re-establish` ends the session, where it kept it, when the subject had been
+  revoked by somebody else since that session was written. **To notice:** two removals sent at
+  once from one browser may ask that person to sign in again. **A host that revokes twice in
+  one request** chains them, the second over `(:session response)`. **A store of your own**
+  moves the generation by exactly one in `bump-generation!`; over one that moves it by more,
+  removing an address or the passkeys signs that browser out.
+- **Fixed:** a "sign out everywhere" that landed while another session was removing an address,
+  or the passkeys, left that other session signed in.
+- **Fixed:** an address whose link was confirmed at the very moment of a "sign out everywhere"
+  was attached by a session that had just been ended. The link is now spent and nothing
+  attached. Nothing to do over the shipped stores; **a store of your own** implements the new
+  optional `store/AttachAt`, one write, or that moment stays open as it was.
+- **Fixed:** an address being removed came back if a link to add it, sent before, was confirmed
+  in the same instant, while the page said it was gone. It is now removed again, and every
+  session of the subject ended, the one that asked included.
+- **Fixed:** removing an address that holds a NUL character was an engine error on PostgreSQL,
+  in a host without web-base, which refuses such a request before.
+- **Fixed:** `add-passkey!` could answer that a passkey was taken when it was the database that
+  had failed. It throws that failure.
+- **Added:** `store/AttachAt`, and `store/attach-at!`, which uses it or falls back.
+- **Changed:** `testing/recording` logs an address being added as `:attach-identifier-at!` over
+  a store with `Peek` and `AttachAt`, as the shipped ones: a test that expects or forbids `:attach-identifier!` names that instead.
+
 ## 0.22.0 — 2026-12-27
 
 - **Fixed:** a "sign out everywhere" that landed while a link was being redeemed, after the
