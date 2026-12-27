@@ -389,3 +389,25 @@
             (when-not (and (= 1 (count winners)) (= (first winners) (store/subject-for st "x@x")))
               (is (= [1 (store/subject-for st "x@x")] [(count winners) (first winners)])
                   (str "round " round ": exactly one subject was told yes, and it holds the address: " (vec winners))))))))))
+
+(deftest attaching-at-a-generation-is-one-swap--what-lands-in-the-middle-of-it-is-seen
+  ;; The address acts, once, when the store first compares it: after any check made on its
+  ;; own and before the write, whichever way they are arranged.
+  (doseq [[what act answer holder generation] [["a revocation" (fn [st _] (store/bump-generation! st :s)) nil nil 1]
+                                               ["another subject's attach" (fn [st bob] (store/attach-identifier! st :t bob)) :taken :t 0]]]
+    (let [st    (store/in-memory {:subjects {"ada@x" :s "eve@x" :t} :clock (constantly 0)})
+          fired (atom 0)
+          trip! #(when (= 1 (swap! fired inc)) (act st %))
+          bob   (reify Object
+                  (hashCode [this] (trip! this) 7)
+                  (equals [this other] (trip! this) (identical? this other)))]
+      (is (= answer (store/attach-identifier-at! st :s 0 bob)) (str what ": answered as what it left"))
+      (is (pos? @fired) (str what ": witness: it landed inside the call"))
+      (is (= [holder generation] [(store/subject-for st bob) (store/generation st :s)]) (str what ": and nothing written over it")))))
+
+(deftest what-an-attach-at-a-generation-answers-is-its-own-write--not-what-comes-after
+  (let [st   (store/in-memory {:subjects {"ada@x" :s} :clock (constantly 0)})
+        held (.-state ^dev.arkaitz.auth_base.store.InMemoryStore st)]
+    (add-watch held ::after (fn [_ _ _ now] (when (contains? (:subjects now) "bob@x") (remove-watch held ::after) (store/bump-generation! st :s))))
+    (is (= [:attached 1 :s] [(store/attach-identifier-at! st :s 0 "bob@x") (store/generation st :s) (store/subject-for st "bob@x")])
+        "a revocation landed once it was written: it is attached, and says so")))

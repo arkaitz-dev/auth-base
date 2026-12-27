@@ -42,8 +42,10 @@
     SPEC §12 have no row anywhere and still hold sessions.")
 
   (bump-generation! [store subject]
-    "Ends every session of `subject` by moving its generation on. Returns the
-    new generation. It must work for a subject with no account row."))
+    "Ends every session of `subject` by moving its generation on, by one. Returns the
+    new generation. It must work for a subject with no account row. By one, because
+    `session/re-establish` tells by it whether anybody else moved it meanwhile: a store
+    that moves it further signs out whoever removes an address of theirs."))
 
 (defprotocol Challenges
   "What a revocation needs of the store beyond moving a generation (since 0.8.0): the
@@ -105,6 +107,27 @@
     "Removes every attach link issued for `subject`, and answers how many — revocation
     ends them as it ends sign-in links."))
 
+(defprotocol AttachAt
+  "Attaching only while a subject has not been revoked (since 0.23.0). The attach ceremony
+  takes the link at a generation and then writes the address, and an address outlives a
+  revocation: written after one, by the session it ended, it would be a way back in.
+  Optional: over a store without it the address is written by `attach-identifier!`, that
+  moment open."
+  (attach-identifier-at! [store subject generation identifier]
+    "`attach-identifier!` while `subject` is at `generation`: `:attached` when it is now
+    theirs — it already was included — `:taken` when it belongs to another subject, and
+    nil, writing nothing, when the subject has moved on. All of it is decided by the write
+    and never by a read that came before."))
+
+(defn attach-at!
+  "`attach-identifier-at!` over a store that implements `AttachAt`, and `attach-identifier!`,
+  answering alike, over one that does not."
+  [store subject generation identifier]
+  (cond
+    (satisfies? AttachAt store)                   (attach-identifier-at! store subject generation identifier)
+    (attach-identifier! store subject identifier) :attached
+    :else                                         :taken))
+
 (defprotocol Passkeys
   "Passkeys and the challenges they sign (since 0.22.0, SPEC §19). Required only with
   `:passkeys` in the ceremony. A passkey is the map `passkey/register` answers with
@@ -137,10 +160,17 @@
     passkey: a removal that came first has the last word.")
 
   (remove-passkeys! [store subject]
-    "Removes every passkey of `subject` and moves their generation on, both or neither, and
+    "Removes every passkey of `subject` and moves their generation on, by one, both or neither, and
     answers `{:ab/removed n :ab/generation g}`. One act, because between two of them a
     session of before could add a passkey, or one of these open a session, that outlives
     both."))
+
+(defn- attached
+  "The in-memory state with `identifier` made `subject`'s, or as it is when it has a holder."
+  [{:keys [subjects] :as state} subject identifier]
+  (if (contains? subjects identifier)
+    state
+    (-> state (assoc-in [:subjects identifier] subject) (update :attached conj identifier))))
 
 (defn- prune
   "Challenges already expired at `now`, dropped. Without this the map only ever
@@ -199,16 +229,21 @@
                                      (fn [challenges] (into {} (remove (comp doomed :ab/identifier val)) challenges)))]
       (- (count (:challenges before)) (count (:challenges after)))))
 
-  ;; The seeded identifiers are primaries; only what attach-identifier! added is in
+  ;; The generation and the write in one swap!. Neither the generation nor the holder can
+  ;; differ between what it found and what it left but by its own act.
+  AttachAt
+  (attach-identifier-at! [_ subject generation identifier]
+    (let [there? (fn [{:keys [generations]}] (= generation (get generations subject 0)))
+          after  (swap! state (fn [st] (cond-> st (there? st) (attached subject identifier))))]
+      (when (there? after)
+        (if (= subject (get-in after [:subjects identifier])) :attached :taken))))
+
+  ;; The seeded identifiers are primaries; only what an attach added is in
   ;; :attached, and only that can be detached. Every change is one swap!, so two
   ;; attaches of one identifier serialise on the atom and one finds it taken.
   Identifiers
   (attach-identifier! [_ subject identifier]
-    (let [after (swap! state (fn [{:keys [subjects] :as st}]
-                               (if (contains? subjects identifier)
-                                 st
-                                 (-> st (assoc-in [:subjects identifier] subject) (update :attached conj identifier)))))]
-      (= subject (get-in after [:subjects identifier]))))
+    (= subject (get-in (swap! state attached subject identifier) [:subjects identifier])))
 
   (detach-identifier! [_ subject identifier]
     (let [[before after] (swap-vals! state (fn [{:keys [subjects attached] :as st}]

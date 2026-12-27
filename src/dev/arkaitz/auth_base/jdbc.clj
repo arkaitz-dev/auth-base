@@ -312,6 +312,39 @@
                     {:subject-type (some-> subject class .getName)})))
   subject)
 
+(defn- at-generation!
+  "Answers `(write! tx)`, run in a transaction that holds the row of `subject`'s
+  generation, or nil, running nothing, when the subject is not at `generation`. What is
+  written outlives a revocation, so one that has already moved the row stops it, and one
+  that has not waits until it is written.
+
+  When the engine refuses `write!`, answers `(refused e)`, called once the transaction is
+  over: PostgreSQL has aborted it by then, and why is still to be read. Any other failure
+  is thrown, since the generation it stopped was never confirmed or never committed."
+  [ds subject generation write! refused]
+  (generation-row! ds subject)
+  (let [refusal (volatile! nil)]
+    (try
+      (jdbc/with-transaction [tx ds]
+        ;; Changes nothing and holds the row.
+        (when (= 1 (changed (one tx "UPDATE account_generation SET generation = generation WHERE subject = ? AND generation = ?"
+                                 subject generation)))
+          (try (write! tx)
+               (catch SQLException e (vreset! refusal e) (throw e)))))
+      (catch SQLException e
+        (if (identical? e @refusal) (refused e) (throw e))))))
+
+(def ^:private attach-sql
+  "INSERT INTO account_identifier (identifier, subject, created_at) VALUES (?, ?, ?)")
+
+(defn- held-by
+  "Whether `identifier` is `subject`'s, asked after the primary key refused to write it
+  with `refusal` — thrown when nobody holds it, since then the key was not the reason."
+  [ds subject identifier refusal]
+  (let [holder (subject-for ds identifier)]
+    (when (nil? holder) (throw refusal))
+    (= subject holder)))
+
 (defn- credential-key
   "What the table of passkeys is keyed by: the id's SHA-256, since the id itself can be
   longer than an index may hold."
@@ -389,13 +422,9 @@
   ;; answered by reading who holds it, never by a read made before.
   (attach-identifier! [_ subject identifier]
     (let [subject (attachable subject)]
-      (try (one ds "INSERT INTO account_identifier (identifier, subject, created_at) VALUES (?, ?, ?)"
-                identifier subject (System/currentTimeMillis))
+      (try (one ds attach-sql identifier subject (System/currentTimeMillis))
            true
-           (catch SQLException e
-             (let [holder (subject-for ds identifier)]
-               (when (nil? holder) (throw e))
-               (= subject holder))))))
+           (catch SQLException e (held-by ds subject identifier e)))))
 
   ;; One statement, so the primary cannot be removed between a check and a delete.
   (detach-identifier! [_ subject identifier]
@@ -433,6 +462,15 @@
       (changed (one ds "DELETE FROM identifier_challenge WHERE subject = ?" subject))
       0))
 
+  store/AttachAt
+  (attach-identifier-at! [_ subject generation identifier]
+    (let [subject (attachable subject)]
+      (at-generation! ds subject generation
+                      (fn [tx]
+                        (one tx attach-sql identifier subject (System/currentTimeMillis))
+                        :attached)
+                      (fn [e] (if (held-by ds subject identifier e) :attached :taken)))))
+
   store/Passkeys
   (put-passkey-challenge! [this challenge subject generation expires-at]
     (when-not (number? expires-at)
@@ -455,23 +493,18 @@
   (add-passkey! [_ subject generation passkey]
     (let [subject (attachable subject)
           {:ab/keys [credential-id public-key algorithm sign-count backup-eligible? backed-up? created-at]} passkey]
-      (generation-row! ds subject)
-      (try
-        (jdbc/with-transaction [tx ds]
-          ;; Changes nothing and holds the row: a revocation or a removal that has not moved
-          ;; it yet waits for this passkey to be written, and so the removal sees it.
-          (if (= 1 (changed (one tx "UPDATE account_generation SET generation = generation WHERE subject = ? AND generation = ?"
-                                 subject generation)))
-            (do (one tx (str "INSERT INTO passkey (credential_key, " passkey-columns ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                     (credential-key credential-id) credential-id subject public-key algorithm sign-count
-                     (if backup-eligible? 1 0) (if backed-up? 1 0) created-at)
-                true)
-            false))
-        ;; The key refused an id that is taken. Read outside the transaction, which
-        ;; PostgreSQL has aborted by then.
-        (catch SQLException e
-          (when-not (held-passkey ds credential-id) (throw e))
-          false))))
+      ;; A removal waits for it too, and so finds the passkey written here.
+      (boolean
+       (at-generation! ds subject generation
+                       (fn [tx]
+                         (one tx (str "INSERT INTO passkey (credential_key, " passkey-columns ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                              (credential-key credential-id) credential-id subject public-key algorithm sign-count
+                              (if backup-eligible? 1 0) (if backed-up? 1 0) created-at)
+                         true)
+                       ;; The key refused an id that is taken.
+                       (fn [e]
+                         (when-not (held-passkey ds credential-id) (throw e))
+                         false)))))
 
   (passkey-by-id [_ credential-id]
     (held-passkey ds credential-id))
@@ -498,7 +531,7 @@
   "auth-base's `Store` over `ds`, a `javax.sql.DataSource` whose database has the
   tables of `ddl`. The ceremony takes it as `:store`. Its updates are judged by the rows they
   match, as JDBC counts them: under MySQL's `useAffectedRows=true`, which counts the changed
-  ones, no passkey could be added."
+  ones, no passkey or address could be added."
   [ds]
   (->JdbcStore (datasource! ds)))
 

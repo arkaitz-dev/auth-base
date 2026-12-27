@@ -993,6 +993,7 @@
            (str engine ": the account row is untouched throughout"))
        (let [bootstrap {:ab/bootstrap? true :ab/identifier "root@x.test"}]
          (doseq [[label f] [["attach" #(store/attach-identifier! st bootstrap bob)]
+                            ["attach at a generation" #(store/attach-identifier-at! st bootstrap 0 bob)]
                             ["detach" #(store/detach-identifier! st bootstrap bob)]
                             ["an attach link" #(store/put-attach-challenge! st "TB" bootstrap 0 bob 9999)]]]
            (is (= {:subject-type "clojure.lang.PersistentArrayMap"}
@@ -1208,6 +1209,24 @@
      (is (nil? (store/passkey-by-id st "Y3JlZC0x")) (str label ": and neither wrote anything"))
      (is (true? (store/add-passkey! st s 1 a-row)) (str label ": control — at its generation it goes in")))))
 
+(deftest an-address-is-attached-only-at-the-subjects-generation
+  (on-stores
+   (fn [label st s t]
+     (let [dan "dan@x.test" holders #(mapv (partial store/subject-for st) [ada bob dan])]
+       (is (nil? (store/attach-identifier-at! st s 1 dan)) (str label ": never revoked, asked for at 1"))
+       (store/bump-generation! st s)
+       (is (nil? (store/attach-identifier-at! st s 0 dan)) (str label ": revoked since"))
+       (is (= [nil nil] [(store/attach-identifier-at! st s 0 ada) (store/attach-identifier-at! st s 0 bob)])
+           (str label ": nor is it said whose an address is, to a session that is over"))
+       (is (= [s t nil] (holders)) (str label ": and none of them wrote anything"))
+       (is (= [:attached :attached] [(store/attach-identifier-at! st s 1 dan) (store/attach-identifier-at! st s 1 dan)])
+           (str label ": at its generation it goes in, and again it is already there"))
+       (is (= [:taken :taken] [(store/attach-identifier-at! st s 1 bob) (store/attach-identifier-at! st t 0 dan)])
+           (str label ": another subject's primary, and another's attached one, are not to be had"))
+       (is (= [s t s] (holders)) (str label ": each still its holder's"))
+       (is (= [1 0] [(store/generation st s) (store/generation st t)]) (str label ": and nobody's generation moved"))
+       (is (true? (store/detach-identifier! st s dan)) (str label ": what was attached can be removed, as any attached address"))))))
+
 (deftest a-use-is-recorded-only-while-that-subject-holds-the-passkey
   (on-stores
    (fn [label st s t]
@@ -1286,6 +1305,80 @@
        (is (= [[:ok 1] [:ok false]] [fast slow]) (str engine ": it moved, and the passkey was not added"))
        (is (= 0 (count-of ds "passkey")) (str engine ": no row"))))))
 
+(deftest a-revocation-that-lands-before-the-generation-is-held-leaves-no-address
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds hold-generation #(store/attach-identifier-at! (aj/store %) s 0 bob) #(aj/bump-generation! % s))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": the generation was about to be held"))
+       (is (= [[:ok 1] [:ok nil]] [fast slow]) (str engine ": it moved, and the address was not attached"))
+       (is (= [[ada]] (raw ds "SELECT identifier FROM account_identifier")) (str engine ": no row but the primary's"))))))
+
+(deftest two-subjects-attaching-one-address-at-their-generations--the-key-gives-it-to-exactly-one
+  ;; Each holds a row of its own, so nothing but the key of the address is between them.
+  ;; Parked before its transaction opens: SQLite lets one writer in at a time.
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada)
+           t (aj/register! ds carol)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds hold-generation
+                 #(store/attach-identifier-at! (aj/store %) s 0 bob)
+                 #(store/attach-identifier-at! (aj/store %) t 0 bob))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": the slow attach was held before its own row was"))
+       (is (= [[:ok :attached] [:ok :taken]] [fast slow]) (str engine ": the first to insert has it, the other is told so"))
+       (is (= t (aj/subject-for ds bob)) (str engine ": and it is the winner's"))))))
+
+(deftest an-engine-that-refuses-an-address-for-another-reason-is-an-error--and-holds-nothing-afterwards
+  (on-engines
+   (fn [engine ds]
+     (let [no       (SQLException. "refused by the test")
+           refusing (datasource-over ds (fn [^Method m args]
+                                          (when (and (= "prepareStatement" (.getName m)) (re-find #"^INSERT INTO account_identifier" (str (first args))))
+                                            (throw no))
+                                          args))
+           s        (aj/register! ds ada)]
+       (is (identical? no (try (store/attach-identifier-at! (aj/store refusing) s 0 bob) (catch SQLException e e)))
+           (str engine ": nobody holds it, so the refusal is the engine's and is thrown as it came"))
+       (is (= [nil 1] [(aj/subject-for ds bob) (aj/bump-generation! ds s)]) (str engine ": nothing written, and a revocation goes through"))))))
+
+(deftest a-failure-before-the-write-is-the-engines--and-never-an-answer-about-whose-something-is
+  ;; Each asks for what already has a holder, at a generation that has passed: a failure
+  ;; taken for the key's refusal would be answered by reading that holder.
+  (on-engines
+   (fn [engine ds]
+     (let [s  (aj/register! ds ada)
+           t  (aj/register! ds carol)
+           no (SQLException. "refused by the test")]
+       (store/add-passkey! (aj/store ds) t 0 a-row)
+       (aj/bump-generation! ds s)
+       (doseq [[what statement] [["reading the generation" #"^SELECT generation"]
+                                 ["holding it" #"^UPDATE account_generation SET generation = generation"]]
+               [asked ask]      [["her own address" #(store/attach-identifier-at! % s 0 ada)]
+                                 ["another's address" #(store/attach-identifier-at! % s 0 carol)]
+                                 ["another's passkey" #(store/add-passkey! % s 0 a-row)]]]
+         (let [refusing (datasource-over ds (fn [^Method m args]
+                                              (when (and (= "prepareStatement" (.getName m)) (re-find statement (str (first args))))
+                                                (throw no))
+                                              args))]
+           (is (identical? no (try (ask (aj/store refusing)) (catch SQLException e e)))
+               (str engine ": " what " fails, asking for " asked))))
+       (is (= [nil nil false] [(store/attach-identifier-at! (aj/store ds) s 0 ada) (store/attach-identifier-at! (aj/store ds) s 0 carol)
+                               (store/add-passkey! (aj/store ds) s 0 a-row)])
+           (str engine ": control: with nothing failing, each is told that the generation has passed"))))))
+
+(deftest an-attached-address-is-dated-when-it-was-attached
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada)]
+       (doseq [[address attach!] [[bob #(store/attach-identifier-at! (aj/store ds) s 0 bob)]
+                                  [carol #(store/attach-identifier! (aj/store ds) s carol)]]]
+         (let [before (System/currentTimeMillis)]
+           (attach!)
+           (let [dated (long (ffirst (raw ds (str "SELECT created_at FROM account_identifier WHERE identifier = '" address "'"))))]
+             (is (<= before dated (System/currentTimeMillis)) (str engine ", " address ": between the two readings around it: " dated)))))))))
+
 (defn- announcing
   "A DataSource over `real` that delivers `promise` when a statement `accepts?` takes is
   about to be sent."
@@ -1294,14 +1387,18 @@
                           (when (and (= "prepareStatement" (.getName m)) (accepts? (first args))) (deliver promise :sent))
                           args)))
 
-(deftest a-revocation-or-a-removal-waits-for-a-passkey-being-added--which-the-removal-then-finds
-  (doseq [[what act expected left] [["revocation" #(aj/bump-generation! %1 %2) 1 1]
-                                    ["removal" #(store/remove-passkeys! (aj/store %1) %2) {:ab/removed 1 :ab/generation 1} 0]]]
+(deftest a-revocation-or-a-removal-waits-for-a-passkey-or-an-address-being-added--which-the-removal-then-finds
+  (doseq [[added insert add! had table left-by-a-revocation left-by-a-removal]
+          [["a passkey" #"INSERT INTO passkey " #(store/add-passkey! (aj/store %1) %2 0 a-row) true "passkey" 1 0]
+           ["an address" #"INSERT INTO account_identifier" #(store/attach-identifier-at! (aj/store %1) %2 0 bob) :attached "account_identifier" 2 2]]
+          [what act expected left] [["revocation" #(aj/bump-generation! %1 %2) 1 left-by-a-revocation]
+                                    ["removal" #(store/remove-passkeys! (aj/store %1) %2)
+                                     {:ab/removed (- left-by-a-revocation left-by-a-removal) :ab/generation 1} left-by-a-removal]]]
     (on-engines
      (fn [engine ds]
-       (let [s (aj/register! ds ada) label (str engine ", " what)
-             {parked :ds :keys [arrived release!]} (parking ds (starts #"INSERT INTO passkey "))
-             adding   (future (store/add-passkey! (aj/store parked) s 0 a-row))]
+       (let [s (aj/register! ds ada) label (str engine ", " what " while adding " added)
+             {parked :ds :keys [arrived release!]} (parking ds (starts insert))
+             adding   (future (add! parked s))]
          (try
            (is (not= ::hang (deref arrived 10000 ::hang)) (str label ": the insert is about to be sent, the generation held"))
            (let [asked  (promise)
@@ -1309,8 +1406,8 @@
              (is (= :sent (deref asked 10000 ::hang)) (str label ": it has asked for the generation"))
              (is (= ::waiting (deref moving 300 ::waiting)) (str label ": and has not had it"))
              (release!)
-             (is (= [true expected] [(deref adding 10000 ::hang) (deref moving 10000 ::hang)]) (str label ": both go through")))
-           (is (= left (count-of ds "passkey")) (str label ": and what is left"))
+             (is (= [had expected] [(deref adding 10000 ::hang) (deref moving 10000 ::hang)]) (str label ": both go through")))
+           (is (= left (count-of ds table)) (str label ": and what is left"))
            (finally (release!))))))))
 
 (deftest a-removal-moves-the-generation-and-deletes-in-one-act

@@ -75,7 +75,7 @@
   and every session of that subject dies at its next request. Revocation ends a person,
   never a role: to take a role away, remove what grants it and leave the sessions be.
   `re-establish` with the move keeps the browser that asked, when that browser is the
-  subject's own. A host page that revokes somebody calls `revoke!` itself, and
+  subject's own and nobody else revoked them first. A host page that revokes somebody calls `revoke!` itself, and
   `:on-revoke` does not run there: the hook is the handlers' sign-out-everywhere POST's
   alone, so cleanup a host keeps in it is called beside `revoke!` too."
   ceremony/revoke!)
@@ -87,14 +87,15 @@
 
 (def redeem-attach!
   "`(redeem-attach! ceremony subject token request)` → `:attached`, `:taken`, or nil
-  when there is no live link for that subject."
+  when there is no live link for that subject, or they were signed out everywhere before
+  the address was written."
   ceremony/redeem-attach!)
 
 (def detach!
   "`(detach! ceremony subject identifier request)` → the move, as `revoke!` answers
   it, or nil when nothing was removed — never the primary. A removal revokes the
   subject and tells the primary; `re-establish` with the move keeps the asking
-  browser."
+  browser, unless somebody else revoked the subject first."
   ceremony/detach!)
 
 (def subject-of
@@ -166,7 +167,9 @@
 (def re-establish
   "`(re-establish response session move)` → the response carrying `session` at the
   generation of `move` (`revoke!`'s or `detach!`'s answer), rotated, its sign-in stamp
-  untouched. A move of another subject than the session's is refused."
+  untouched. When the move is not the one after the session's own generation, somebody
+  else revoked the subject first and the session is ended instead (since 0.23.0). A move
+  of another subject than the session's is refused."
   session/re-establish)
 
 (def recent?

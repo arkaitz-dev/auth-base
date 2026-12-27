@@ -448,7 +448,7 @@
 
   Answers the move, `{:ab/subject subject :ab/generation g}` (since 0.18.0): what
   `session/re-establish` takes to keep the browser that asked signed in, when the
-  subject revoked their own sessions.
+  subject revoked their own sessions and nobody else had revoked them first.
 
   **The subject's passkeys stay** (SPEC §19): signing out everywhere does not take back
   the ways in. `remove-passkeys!` does, and revokes.
@@ -548,7 +548,9 @@
   "Spends an attach link for `subject` — the live session's — and answers `:attached`
   when the address is now theirs, `:taken` when it belongs to another subject, and nil
   when there is no live link: malformed, issued for somebody else or before a
-  revocation (neither spent), already used, or expired (spent).
+  revocation (neither spent), already used, or expired (spent). Nil too, its link spent
+  and nothing attached, when a revocation lands once the link is taken (since 0.23.0),
+  over a store that implements `store/AttachAt`: the session that asked is over.
 
   Attaching tells the primary, unless that is the address itself (SPEC §18): an address
   survives \"sign out everywhere\", so one planted by a stolen session would otherwise be
@@ -558,18 +560,20 @@
     ;; No link is ever issued for a bootstrap identity or for nobody, so the store finds
     ;; none for either: the take is the whole check.
     (when (token/well-formed? token)
-      (when-let [row (store/take-attach-challenge! store token subject (store/generation store subject))]
-        (when (< (clock) (:ab/expires-at row))
-          ;; Normalised again: a link issued before the normal form changed carries the
-          ;; spelling of its day, and attached as it is it would be an address no
-          ;; sign-in can reach.
-          (let [identifier (normalise ceremony (:ab/identifier row))]
-            (if (store/attach-identifier! store subject identifier)
-              (let [primary (store/primary-of store subject)]
-                (when (and primary (not= primary identifier))
-                  (notify-safely! notify! primary {:ab/kind :attached :ab/identifier identifier} request))
-                :attached)
-              :taken)))))))
+      ;; Read once: the generation the link was taken at is the one it is attached at.
+      (let [generation (store/generation store subject)]
+        (when-let [row (store/take-attach-challenge! store token subject generation)]
+          (when (< (clock) (:ab/expires-at row))
+            ;; Normalised again: a link issued before the normal form changed carries the
+            ;; spelling of its day, and attached as it is it would be an address no
+            ;; sign-in can reach.
+            (let [identifier (normalise ceremony (:ab/identifier row))
+                  answer     (store/attach-at! store subject generation identifier)]
+              (when (= :attached answer)
+                (let [primary (store/primary-of store subject)]
+                  (when (and primary (not= primary identifier))
+                    (notify-safely! notify! primary {:ab/kind :attached :ab/identifier identifier} request))))
+              answer)))))))
 
 (defn detach!
   "Removes `identifier` from `subject`'s and answers the move — `revoke!`'s
@@ -579,27 +583,41 @@
   its mailbox was lost, and the sessions opened through it are the subject's — and
   tells the primary (SPEC §18), with how many passkeys still sign in, since those stay
   (§19). The handler re-establishes the session that asked with
-  that move, keeping when it signed in."
+  that move, keeping when it signed in.
+
+  An address holding a NUL is nobody's, and the store is not asked. One attached again
+  while it was being removed, by a link sent before, is removed again and the subject
+  revoked twice (both since 0.23.0); the move is the second, over which `re-establish`
+  ends the session that asked too."
   [{:keys [normalise notify!] :as ceremony} subject identifier request]
   (let [store (attaching! ceremony)]
     (when (and (some? subject) (not (bootstrap? subject)) (string? identifier))
       (let [identifier (normalise identifier)]
-        (when (store/detach-identifier! store subject identifier)
+        ;; PostgreSQL's text holds no NUL and refuses the question itself, so no address
+        ;; has one to remove. Any other character it can hold, and an old row may.
+        (when (and (not (str/includes? identifier "\u0000"))
+                   (store/detach-identifier! store subject identifier))
           ;; Detached first: from here no sign-in for it reaches this subject, so a
-          ;; link left over registers at most a new, empty account. The revocation is in
+          ;; link left over registers at most a new, empty account. Unless a link to attach
+          ;; it, issued while it was still attached, is confirmed before the revocation
+          ;; ends that link: hence the second look, whatever became of the first, and a
+          ;; second revocation for whoever came in through the address meanwhile, which
+          ;; signs out the browser that asked as well. The revocation is in
           ;; a `finally`: once the address is gone a retry finds nothing to detach, so a
           ;; drop that failed must not leave the other sessions alive for good.
           ;; The notice follows whatever the drop and the revocation did: the address is
           ;; gone, and the primary hears of it even when the removal then failed.
-          (let [moved (volatile! nil)]
-            (try (store/drop-challenges! store [identifier])
+          (let [moved (volatile! nil)
+                shut! #(try (store/drop-challenges! store [identifier])
+                            (finally (vreset! moved (revoke-to! ceremony subject))))]
+            (try (try (shut!)
+                      (finally
+                        (when (store/detach-identifier! store subject identifier) (shut!))))
                  (finally
-                   (try (vreset! moved (revoke-to! ceremony subject))
-                        (finally
-                          (when-let [primary (store/primary-of store subject)]
-                            (notify-safely! notify! primary
-                                            (with-passkeys {:ab/kind :detached :ab/identifier identifier} ceremony subject)
-                                            request))))))
+                   (when-let [primary (store/primary-of store subject)]
+                     (notify-safely! notify! primary
+                                     (with-passkeys {:ab/kind :detached :ab/identifier identifier} ceremony subject)
+                                     request))))
             (move subject @moved)))))))
 
 ;; --- passkeys (SPEC §19) --------------------------------------------------------------

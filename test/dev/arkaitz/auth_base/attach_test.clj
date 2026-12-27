@@ -237,6 +237,22 @@
     (is (= [0 0] [(ceremony/generation ceremony ada) (ceremony/generation ceremony carol)]) "and nobody was revoked")
     (is (= [] @sent) "nor told anything")))
 
+(deftest an-address-with-a-NUL-is-never-asked-of-the-store--which-may-be-unable-to-hold-one
+  ;; Each is planted as hers, so a removal that reached the store would remove it: what is
+  ;; pinned is that nothing is asked, which "nobody holds it" would answer as well.
+  (doseq [address ["\u0000bob@x.test" "b\u0000ob@x.test" "bob@x.test\u0000"]]
+    (let [{:keys [ceremony inner log sent]} (fixture)]
+      (store/attach-identifier! inner ada address)
+      (is (nil? (ceremony/detach! ceremony ada address nil)) (str "nothing removed: " (pr-str address)))
+      (is (= [[] []] [@log @sent]) (str "nothing asked of the store, nobody told: " (pr-str address)))
+      (is (= [ada 0] [(store/subject-for inner address) (store/generation inner ada)]) "and nobody revoked")))
+  (doseq [address ["b\u0001ob@x.test" "b\tob@x.test" "b\u0085ob@x.test"]]
+    (let [{:keys [ceremony inner log]} (fixture)]
+      (store/attach-identifier! inner ada address)
+      (is (= {:ab/subject ada :ab/generation 1} (ceremony/detach! ceremony ada address nil))
+          (str "control: an engine can hold this one, so an old row of it is removed: " (pr-str address)))
+      (is (= [:detach-identifier! ada address] (first @log)) "asked for as it is"))))
+
 (deftest re-establishing-after-a-removal-keeps-when-the-session-signed-in--at-the-removals-generation
   (let [{:keys [ceremony clock inner] :as f} (fixture)
         ;; As a store hands it back: with no rotation mark of its own.

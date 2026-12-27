@@ -44,7 +44,9 @@
               store/Peek
               (challenge-identifier [_ t] (call :challenge-identifier #(store/challenge-identifier inner t))))}))
 
-(defn- without-peek [with-peek]
+(defn- without-peek
+  "The store as one written before 0.22.0: neither `Peek` nor, later, `AttachAt`."
+  [with-peek]
   (reify
     store/Store
     (put-challenge! [this t i e] (store/put-challenge! with-peek t i e) this)
@@ -54,7 +56,14 @@
     (bump-generation! [_ s] (store/bump-generation! with-peek s))
     store/Challenges
     (identifiers-of [_ s] (store/identifiers-of with-peek s))
-    (drop-challenges! [_ ids] (store/drop-challenges! with-peek ids))))
+    (drop-challenges! [_ ids] (store/drop-challenges! with-peek ids))
+    store/Identifiers
+    (attach-identifier! [_ s i] (store/attach-identifier! with-peek s i))
+    (detach-identifier! [_ s i] (store/detach-identifier! with-peek s i))
+    (primary-of [_ s] (store/primary-of with-peek s))
+    (put-attach-challenge! [this t s g i e] (store/put-attach-challenge! with-peek t s g i e) this)
+    (take-attach-challenge! [_ t s g] (store/take-attach-challenge! with-peek t s g))
+    (drop-attach-challenges! [_ s] (store/drop-attach-challenges! with-peek s))))
 
 (defn- on-stores
   "`(f label store register!)` over each store this library ships, empty;
@@ -183,4 +192,199 @@
              :fired 1 :location "/home" :carries 1 :generation 1 :signed-in :ada}
             (redeemed inner [:after :take-challenge!] {:wrap without-peek}))
          (str label ": the hole Peek closes. If this stops signing Ada in, the harness fires nowhere"
+              " and the rows above prove nothing")))))
+
+;; --- a removal, which revokes and keeps the browser that asked (SPEC §18, §19) ---------
+
+(def ^:private bob "bob@x.test")
+(def ^:private landed-back "When Ada signed in, 400 ms before the removal." 1000)
+
+(defn- revoking-at
+  "`inner` recorded into `log`, running `(act)` once, as the `nth` call of `method` is
+  about to reach it. `point` is `[method nth]`, or nil for never."
+  [inner log [method nth-call :as point] act fired]
+  (add-watch log ::act (fn [_ _ _ calls]
+                         (when (and point (= method (first (peek calls)))
+                                    (= nth-call (count (filter #{method} (map first calls)))))
+                           (swap! fired inc)
+                           (act))))
+  (abt/recording inner log))
+
+(defn- removal
+  "Ada, signed in at generation 0 with a second address and a passkey, posts `act` — a key
+  of the handlers — 400 ms later, with a whole `revoke!` landing at `point`, or `landing`:
+  a function of a ceremony, Ada and the token of a link that would attach the address
+  again. Answers what her browser and an operator could then see, and in its metadata how
+  many sign-in links were sent and whose are still good."
+  [inner register! act point & [landing]]
+  (let [ada-s   (register! ada)
+        clock   (atom landed-back)
+        fired   (atom 0)
+        link    (atom nil)
+        sent    (atom [])
+        config  {:deliver! (fn [_ url] (swap! sent conj (abt/token-of url))) :clock #(deref clock) :passkeys {:name "Shop"}
+                 :notify! (fn [_ message _] (when-let [url (:ab/link message)] (reset! link (abt/token-of url))))
+                 :link {:base-url "https://x.test" :redeem-path "/entrar" :attach-path "/sumar"}}
+        plain   (ceremony/ceremony (assoc config :store inner))
+        landing (or landing (fn [c who _] (ceremony/revoke! c who)))
+        c       (ceremony/ceremony (assoc config :store (revoking-at inner (atom []) point #(landing plain ada-s @link) fired)))
+        _       (store/attach-identifier! inner ada-s bob)
+        _       (ceremony/issue-attach! plain ada-s bob nil)
+        _       (store/add-passkey! inner ada-s 0 {:ab/credential-id "Y3JlZC0x" :ab/public-key "a2V5" :ab/algorithm -7 :ab/sign-count 0
+                                                   :ab/backup-eligible? false :ab/backed-up? false :ab/created-at 1})
+        ;; As a session store hands it back: with no rotation mark of its own.
+        session (with-meta (:session (session/establish plain {} ada-s)) nil)
+        _       (swap! clock + 400)
+        answer  ((act (handlers/handlers c {:view (constantly "") :login-path "/login" :after-login "/home" :identifiers-path "/addresses"
+                                              :identifiers-view (constantly "")}))
+                 {:request-method :post :session session :form-params {"identifier" bob}})]
+    ^{:sent (count @sent) :good (vec (keep #(store/challenge-identifier inner %) @sent))}
+    {:fired      @fired
+     :location   (get-in answer [:headers "Location"])
+     ;; The entry and not the value: a response that says nothing about the session leaves
+     ;; it alone, and nil ends it.
+     :session    (when-some [[_ written] (find answer :session)]
+                   (if (nil? written) :ends [:writes (dissoc written :ab/subject)]))
+     :rotated    (:recreate (meta (:session answer)))
+     :generation (store/generation inner ada-s)
+     :left       [(vec (store/identifiers-of inner ada-s)) (count (store/passkeys-of inner ada-s))]
+     :signed-in  (= ada-s ((session/subject-fn plain) {:session (:session answer)}))}))
+
+(def ^:private removals
+  "Each removal the page offers: where it lands, what is left after it, and every point of
+  its own calls between the live check and the move."
+  {:remove          ["/addresses?ab=removed" [[ada] 1]
+                     [[:generation 2] [:detach-identifier! 1] [:drop-challenges! 1] [:identifiers-of 1]
+                      [:drop-challenges! 2] [:drop-attach-challenges! 1] [:bump-generation! 1]]]
+   :passkeys-remove ["/addresses?ab=passkeys-removed" [[ada bob] 0]
+                     [[:generation 2] [:identifiers-of 1] [:drop-challenges! 1] [:drop-attach-challenges! 1]
+                      [:remove-passkeys! 1]]]})
+
+(deftest a-removal-with-no-revocation-in-it-keeps-the-browser-that-asked--no-more-recent-than-it-was
+  (doseq [[act [location left _]] removals]
+    (on-stores
+     (fn [label inner register!]
+       (is (= {:fired 0 :location location :session [:writes {:ab/generation 1 :ab/signed-in-at landed-back}] :rotated true
+               :generation 1 :left left :signed-in true}
+              (removal inner register! act nil))
+           (str label ", " act ": or every ended session below is vacuous"))))))
+
+(deftest a-revocation-landing-anywhere-between-a-removals-live-check-and-its-move-ends-that-session-too
+  (doseq [[act [location left points]] removals
+          point                        points]
+    (on-stores
+     (fn [label inner register!]
+       (is (= {:fired 1 :location location :session :ends :rotated nil :generation 2 :left left :signed-in false}
+              (removal inner register! act point))
+           (str label ", " act ": revoked as the removal was about to call " (pr-str point)
+                "; the session was already over when the removal moved the generation"))))))
+
+(deftest an-address-confirmed-again-while-it-is-being-removed-is-removed-all-the-same
+  ;; Its link was issued while the address was still hers and no session has ended yet, so
+  ;; the link is good until the removal moves the generation or drops it.
+  (doseq [[point session generation signed-in]
+          [[[:detach-identifier! 1] [:writes {:ab/generation 1 :ab/signed-in-at landed-back}] 1 true]
+           [[:drop-challenges! 1] :ends 2 false]
+           [[:identifiers-of 1] :ends 2 false]
+           [[:drop-challenges! 2] :ends 2 false]
+           [[:drop-attach-challenges! 1] :ends 2 false]]]
+    (on-stores
+     (fn [label inner register!]
+       (let [answered (atom [])
+             seen     (removal inner register! :remove point
+                               (fn [c who token]
+                                 (swap! answered conj (ceremony/redeem-attach! c who token nil))
+                                 (run! #(ceremony/issue! c % nil) [ada bob])))]
+         (is (= {:sent 2 :good []} (meta seen))
+             (str label ", " (pr-str point) ": the sign-in links asked for meanwhile, for either address, are dropped"))
+         (is (= {:fired 1 :location "/addresses?ab=removed" :session session :rotated (when signed-in true)
+                 :generation generation :left [[ada] 1] :signed-in signed-in}
+                seen)
+             (str label ": confirmed as the removal was about to call " (pr-str point)
+                  "; once it was gone, whoever put it back is signed out with everybody else"))
+         (is (= [:attached] @answered) (str label ", " (pr-str point) ": witness: it was hers again at that moment"))))))
+  (on-stores
+   (fn [label inner register!]
+     (let [answered (atom [])]
+       (is (= [[[ada] 1] 1 [nil]]
+              [(:left (removal inner register! :remove [:bump-generation! 1]
+                               (fn [c who token] (swap! answered conj (ceremony/redeem-attach! c who token nil)))))
+               (store/generation inner (store/subject-for inner ada)) @answered])
+           (str label ": after the links are dropped there is none to confirm")))))
+  (on-stores
+   (fn [label inner register!]
+     (is (= "the drop failed"
+            (try (removal inner register! :remove [:drop-challenges! 1]
+                          (fn [c who token] (ceremony/redeem-attach! c who token nil) (throw (ex-info "the drop failed" {}))))
+                 (catch clojure.lang.ExceptionInfo e (ex-message e))))
+         (str label ": a failure reaches the caller"))
+     (let [ada-s (store/subject-for inner ada)]
+       (is (= [[ada] 2] [(vec (store/identifiers-of inner ada-s)) (store/generation inner ada-s)])
+           (str label ": and the address that came back just before it was removed, and everybody signed out, all the same"))))))
+
+(deftest a-revocation-before-the-live-check-leaves-nothing-to-remove
+  (doseq [act (keys removals)]
+    (on-stores
+     (fn [label inner register!]
+       (is (= {:fired 1 :location "/login?next=%2Faddresses" :session nil :rotated nil :generation 1 :left [[ada bob] 1] :signed-in false}
+              (removal inner register! act [:generation 1]))
+           (str label ", " act ": sent to sign in, and nothing was removed"))))))
+
+;; --- an address being attached (SPEC §18) ----------------------------------------------
+
+(defn- attaching
+  "Ada, at generation 0, confirms the link that attaches `bob`, with a whole `revoke!`
+  landing at `point`. `wrap` is what the ceremony is given in place of the store."
+  [inner register! wrap point]
+  (let [ada-s  (register! ada)
+        fired  (atom 0)
+        log    (atom [])
+        sent   (atom [])
+        config {:deliver! (fn [_ _]) :notify! (fn [to message _] (swap! sent conj [to message])) :clock (constantly now)
+                :link {:base-url "https://x.test" :redeem-path "/entrar" :attach-path "/sumar"}}
+        plain  (ceremony/ceremony (assoc config :store inner))
+        c      (ceremony/ceremony (assoc config :store (revoking-at (wrap inner) log point #(ceremony/revoke! plain ada-s) fired)))
+        _      (ceremony/issue-attach! plain ada-s bob nil)
+        token  (abt/token-of (:ab/link (second (peek @sent))))
+        _      (reset! sent [])
+        answer (ceremony/redeem-attach! c ada-s token nil)
+        calls  (abt/calls log)]
+    {:answer     answer
+     :fired      @fired
+     :calls      calls
+     :holder     (cond (nil? (store/subject-for inner bob)) nil (= ada-s (store/subject-for inner bob)) :ada :else :somebody-else)
+     :generation (store/generation inner ada-s)
+     :told       (mapv (fn [[to m]] [to (:ab/kind m)]) @sent)
+     :again      (ceremony/redeem-attach! plain ada-s token nil)}))
+
+(deftest a-revocation-landing-once-an-attach-link-is-taken-leaves-the-address-unattached
+  (on-stores
+   (fn [label inner register!]
+     (is (= {:answer :attached :fired 0 :calls [:generation :take-attach-challenge! :attach-identifier-at! :primary-of]
+             :holder :ada :generation 0 :told [[ada :attached]] :again nil}
+            (attaching inner register! identity nil))
+         (str label ": witness: with no revocation it is attached, and the primary told"))))
+  (doseq [[point calls why] [[[:take-attach-challenge! 1] [:generation :take-attach-challenge!] "before it is taken: the link is gone"]
+                             [[:attach-identifier-at! 1] [:generation :take-attach-challenge! :attach-identifier-at!]
+                              "once it is taken: the session that asked is over, and its address is not written"]]]
+    (on-stores
+     (fn [label inner register!]
+       (is (= {:answer nil :fired 1 :calls calls :holder nil :generation 1 :told [] :again nil}
+              (attaching inner register! identity point))
+           (str label ": a revocation " why)))))
+  (on-stores
+   (fn [label inner register!]
+     (is (= {:answer :attached :fired 1 :calls [:generation :take-attach-challenge! :attach-identifier-at! :primary-of]
+             :holder :ada :generation 1 :told [[ada :attached]] :again nil}
+            (attaching inner register! identity [:primary-of 1]))
+         (str label ": one that lands after the write finds it attached: an address survives it, and the primary is told")))))
+
+(deftest a-store-without-AttachAt-attaches-it-all-the-same--under-this-harness
+  (on-stores
+   (fn [label inner register!]
+     (is (not (satisfies? store/AttachAt (without-peek inner))) "witness: the control's store has no AttachAt")
+     (is (= {:answer :attached :fired 1 :calls [:generation :take-attach-challenge! :attach-identifier! :primary-of]
+             :holder :ada :generation 1 :told [[ada :attached]] :again nil}
+            (attaching inner register! without-peek [:attach-identifier! 1]))
+         (str label ": the hole AttachAt closes. If this stops attaching, the harness fires nowhere"
               " and the rows above prove nothing")))))

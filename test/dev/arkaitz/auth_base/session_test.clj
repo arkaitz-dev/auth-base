@@ -131,15 +131,44 @@
         (is (nil? (subject-of {:session a})) "witness: A's own session died with A's revocation")
         (is (= {:id 1} (subject-of {:session counterfactual}))
             "control: stamped with B's number, A's session outlives A's own revocation — what the refusal prevents")))
-    (let [a-move (ceremony/revoke! ceremony {:id 1})
-          again  (session/re-establish {} a a-move)]
-      (is (= (assoc a :ab/generation 2) (:session again)) "control: the session's own move is taken")
+    (let [fresh  (with-meta (:session (session/establish ceremony {} {:id 1})) nil)
+          a-move (ceremony/revoke! ceremony {:id 1})
+          again  (session/re-establish {} fresh a-move)]
+      (is (= [1 (assoc fresh :ab/generation 2)] [(:ab/generation fresh) (:session again)]) "control: the session's own move is taken")
       (is (= {:id 1} (subject-of {:session (:session again)})) "and the session lives"))
     (doseq [[label move data] [["a bare generation" 1 {:move-subject? false :generation? false}]
                                ["nothing" nil {:move-subject? false :generation? false}]
                                ["a generation that is not a number" {:ab/subject {:id 1} :ab/generation "1"} {:move-subject? true :generation? false}]
                                ["a generation and no subject" {:ab/generation 1} {:move-subject? false :generation? true}]]]
       (is (= [not-a-move data] (refusal #(session/re-establish {} a move))) (str label ": refused by name")))))
+
+(deftest re-establish-ends-a-session-whose-generation-is-not-the-one-its-move-left-behind
+  ;; Two revocations and one session of before both: whoever asked for the second was
+  ;; already signed out by the first.
+  (let [{:keys [ceremony]} (fixture)
+        at-0   (with-meta (:session (session/establish ceremony {} {:id 1})) nil)
+        to-1   (ceremony/revoke! ceremony {:id 1})
+        at-1   (with-meta (:session (session/establish ceremony {} {:id 1})) nil)
+        to-2   (ceremony/revoke! ceremony {:id 1})
+        ending {:status 303 :headers {"Location" "/"} :session nil}
+        answer #(session/re-establish {:status 303 :headers {"Location" "/"}} %1 %2)]
+    (is (= [0 1 1 2] [(:ab/generation at-0) (:ab/generation to-1) (:ab/generation at-1) (:ab/generation to-2)]) "witness: the numbers below")
+    (is (= [(assoc at-0 :ab/generation 1) (assoc at-1 :ab/generation 2)] [(:session (answer at-0 to-1)) (:session (answer at-1 to-2))])
+        "control: the move that follows a session's own generation keeps it")
+    (doseq [[label session move] [["somebody else revoked before the move" at-0 to-2]
+                                  ["the move is the one the session was born of" at-1 to-1]
+                                  ["the move is older than the session" (:session (answer at-1 to-2)) to-1]
+                                  ["the session has no generation" (dissoc at-0 :ab/generation) to-1]
+                                  ["its generation is not a number" (assoc at-0 :ab/generation "0") to-1]]]
+      (is (= ending (answer session move)) (str "ended, the rest of the response untouched: " label)))
+    (let [chained (fn [session & moves] (reduce (fn [response move] (session/re-establish response (:session response) move))
+                                                {:status 303 :headers {"Location" "/"} :session session} moves))]
+      (is (= (assoc at-0 :ab/generation 2) (:session (chained at-0 to-1 to-2))) "two acts in one request, each over what the last one wrote")
+      (is (= ending (chained at-0 to-2 (ceremony/revoke! ceremony {:id 1}))) "and once ended it stays ended, whatever comes after")
+      (is (= ending (session/re-establish ending at-0 to-1)) "even over a live session and its very next move")
+      (is (= ending (session/re-establish ending nil nil)) "or over none at all")
+      (is (= not-a-move (first (refusal #(session/re-establish {:status 303} nil to-1))))
+          "control: no session at all is not an ended one, and is refused"))))
 
 (deftest a-subject-who-signs-out-everywhere-keeps-the-browser-that-asked--re-established-with-the-move--and-no-other
   (let [{:keys [ceremony]} (fixture)

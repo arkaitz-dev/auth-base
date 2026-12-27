@@ -65,8 +65,8 @@
 
 (defn- without-peek
   "`recorder` as a store that does not implement `Peek`: a redemption asks which kind it
-  has, and must be told what the store under the recorder would tell it. Nor `Passkeys`,
-  which came later than `Peek`: a store without the one is taken to lack the other."
+  has, and must be told what the store under the recorder would tell it. Nor `Passkeys`
+  or `AttachAt`, which came no earlier: a store without `Peek` is taken to lack them."
   [recorder]
   (reify
     store/Store
@@ -158,6 +158,15 @@
        (drop-attach-challenges! [_ subject]
          (note! [:drop-attach-challenges! subject])
          (store/drop-attach-challenges! inner subject))
+
+       ;; Over a store without it, the call `attach-at!` makes there, logged and forbidden
+       ;; under its own name: the log says what reached the store.
+       store/AttachAt
+       (attach-identifier-at! [this subject generation identifier]
+         (if (satisfies? store/AttachAt inner)
+           (do (note! [:attach-identifier-at! subject generation identifier])
+               (store/attach-identifier-at! inner subject generation identifier))
+           (if (store/attach-identifier! this subject identifier) :attached :taken)))
 
        store/Passkeys
        (put-passkey-challenge! [this challenge subject generation expires-at]

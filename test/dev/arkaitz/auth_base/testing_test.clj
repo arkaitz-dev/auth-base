@@ -129,6 +129,27 @@
              @log)
           "and every call is in the log with its arguments, in order"))))
 
+(deftest recording-attaches-at-a-generation-as-the-store-under-it-does--and-logs-what-reached-it
+  ;; `barely` has `Peek` and not `AttachAt`: a store written for 0.22.0.
+  (let [barely (fn [inner] (let [older (peekless inner)]
+                             (reify
+                               store/Store (generation [_ s] (store/generation older s))
+                               store/Peek (challenge-identifier [_ t] (store/challenge-identifier inner t))
+                               store/Identifiers (attach-identifier! [_ s i] (store/attach-identifier! older s i)))))]
+    (doseq [[label wrap logged at-1] [["a store with it" identity [:attach-identifier-at! :s 1 "bob@x.test"] nil]
+                                      ["a store without it" barely [:attach-identifier! :s "bob@x.test"] :attached]
+                                      ["a store without Peek either" peekless [:attach-identifier! :s "bob@x.test"] :attached]]]
+      (let [log   (atom [])
+            inner (store/in-memory {:subjects {"ada@x.test" :s "eve@x.test" :t} :clock (constantly 0)})
+            st    (abt/recording (wrap inner) log)]
+        (is (= [at-1 [logged]] [(store/attach-at! st :s 1 "bob@x.test") @log]) (str label ": at a generation that is not the subject's"))
+        (is (= [:attached :taken] [(store/attach-at! st :s 0 "bob@x.test") (store/attach-at! st :s 0 "eve@x.test")]) (str label ": at the subject's"))
+        (is (= [:s :t] [(store/subject-for inner "bob@x.test") (store/subject-for inner "eve@x.test")]) (str label ": as the inner store holds them"))
+        (is (= [(str "the test forbids " (first logged)) nil]
+               [(try (store/attach-at! (abt/recording (wrap inner) log #{(first logged)}) :s 0 "dan@x.test") (catch clojure.lang.ExceptionInfo e (ex-message e)))
+                (store/subject-for inner "dan@x.test")])
+            (str label ": and forbidding what reaches it stops it"))))))
+
 (deftest recording-forwards-the-passkeys-protocol-and-logs-each-call
   (let [log   (atom [])
         inner (store/in-memory {:clock (constantly 0)})
