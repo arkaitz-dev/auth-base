@@ -20,19 +20,25 @@
 
   Whatever the response's `:session` already held is kept, so a host that wants
   something to survive the login — a chosen language, a page to return to —
-  puts it on the response first and calls this last. The subject's current
-  generation is read now and travels with the session: that number, compared on
-  each request, is how `revoke!` reaches a session no store can enumerate.
+  puts it on the response first and calls this last. A generation of the subject
+  travels with the session: that number, compared on each request, is how `revoke!`
+  reaches a session no store can enumerate.
+
+  Pass the `generation` that was read before the proof was spent, as
+  `ceremony/redeem-detail!` answers it (since 0.22.0). Without it the current one is read
+  now, and a revocation that landed since the proof was spent does not end this session.
 
   `:ab/signed-in-at` is the ceremony's clock at this moment (since 0.13.0), what
   `recent?` reads before a change to how the subject signs in (SPEC §18). Like the
   subject, it is never carried over from the session before."
-  [{:keys [clock] :as ceremony} response subject]
-  (let [session (merge (:session response)
-                       {:ab/subject      subject
-                        :ab/generation   (ceremony/generation ceremony subject)
-                        :ab/signed-in-at (clock)})]
-    (assoc response :session (vary-meta session assoc :recreate true))))
+  ([ceremony response subject]
+   (establish ceremony response subject (ceremony/generation ceremony subject)))
+  ([{:keys [clock]} response subject generation]
+   (let [session (merge (:session response)
+                        {:ab/subject      subject
+                         :ab/generation   generation
+                         :ab/signed-in-at (clock)})]
+     (assoc response :session (vary-meta session assoc :recreate true)))))
 
 (defn re-establish
   "`response` carrying `session` again at the generation `move` names, marked for

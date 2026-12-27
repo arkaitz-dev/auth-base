@@ -59,6 +59,18 @@
     many. A challenge being taken at that moment is either removed here or handed to
     its taker, never both."))
 
+(defprotocol Peek
+  "Whose link it is, before it is taken (since 0.22.0). A redemption reads the subject's
+  generation while the link is still there, so a revocation that lands in the middle of it
+  either finds the link and drops it, or moves past the generation the new session will
+  carry. Read only once the link is gone, the generation would already be the one that
+  revocation set, and the session would outlive it. Optional: over a store without it a
+  redemption works as it did, that moment open."
+  (challenge-identifier [store token]
+    "The identifier `token` was issued for, or nil when the store holds no such token. It
+    removes nothing and judges nothing: single use stays `take-challenge!`'s, and expiry
+    the ceremony's."))
+
 (defprotocol Identifiers
   "A second way in for the same subject (since 0.13.0, SPEC §18): an address attached
   after it proves itself by a link of its own, redeemed by that subject's live session.
@@ -134,6 +146,10 @@
   (bump-generation! [_ subject]
     (get-in (swap! state update-in [:generations subject] (fnil inc 0))
             [:generations subject]))
+
+  Peek
+  (challenge-identifier [_ token]
+    (get-in @state [:challenges token :ab/identifier]))
 
   Challenges
   (identifiers-of [_ subject]

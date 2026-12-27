@@ -61,42 +61,73 @@
       (is (= (abt/view-states {:login-path "/login" :field "identifier" :link "/login/redeem/TOKEN"}) (abt/view-states))
           "and the defaults are the handlers' own defaults, with a placeholder link"))))
 
-(deftest recording-logs-every-question-and-a-forbidden-one-still-shows
+(defn- peekless
+  "An in-memory store as one written before 0.22.0 would be: `Peek` and nothing else is missing."
+  [inner]
+  (reify
+    store/Store
+    (put-challenge! [this t i e] (store/put-challenge! inner t i e) this)
+    (take-challenge! [_ t] (store/take-challenge! inner t))
+    (subject-for [_ i] (store/subject-for inner i))
+    (generation [_ s] (store/generation inner s))
+    (bump-generation! [_ s] (store/bump-generation! inner s))
+    store/Challenges
+    (identifiers-of [_ s] (store/identifiers-of inner s))
+    (drop-challenges! [_ ids] (store/drop-challenges! inner ids))
+    store/Identifiers
+    (attach-identifier! [_ s i] (store/attach-identifier! inner s i))
+    (detach-identifier! [_ s i] (store/detach-identifier! inner s i))
+    (primary-of [_ s] (store/primary-of inner s))
+    (put-attach-challenge! [this t s g i e] (store/put-attach-challenge! inner t s g i e) this)
+    (take-attach-challenge! [_ t s g] (store/take-attach-challenge! inner t s g))
+    (drop-attach-challenges! [_ s] (store/drop-attach-challenges! inner s))))
+
+(deftest recording-implements-Peek-exactly-when-the-store-under-it-does
   (let [log   (atom [])
-        inner (store/in-memory {:subjects {"ada@x.test" {:id 1}} :clock (constantly 0)})
-        st    (abt/recording inner log #{:bump-generation!})]
-    (store/put-challenge! st "T" "ada@x.test" 9)
-    (store/subject-for st "ada@x.test")
-    (store/identifiers-of st {:id 1})
-    (store/drop-challenges! st ["ada@x.test"])
-    (is (= "the test forbids :bump-generation!"
-           (try (store/bump-generation! st {:id 1}) nil (catch clojure.lang.ExceptionInfo e (ex-message e))))
-        "a forbidden method throws")
-    (is (= [:put-challenge! :subject-for :identifiers-of :drop-challenges! :bump-generation!] (abt/calls log))
-        "and every call, the forbidden one included, is in the log in order")
-    (is (= 0 (store/generation inner {:id 1})) "the forbidden call never reached the store")))
+        inner (store/in-memory {:clock (constantly 0)})]
+    (store/put-challenge! inner "T" "ada@x.test" 9)
+    (is (= [true "ada@x.test" [[:challenge-identifier "T"]]]
+           [(satisfies? store/Peek (abt/recording inner log)) (store/challenge-identifier (abt/recording inner log) "T") @log]))
+    (is (false? (satisfies? store/Peek (abt/recording (peekless inner) log))))))
+
+(deftest recording-logs-every-question-and-a-forbidden-one-still-shows
+  (doseq [wrap [identity peekless]]
+    (let [log   (atom [])
+          inner (store/in-memory {:subjects {"ada@x.test" {:id 1}} :clock (constantly 0)})
+          st    (abt/recording (wrap inner) log #{:bump-generation!})]
+      (store/put-challenge! st "T" "ada@x.test" 9)
+      (store/subject-for st "ada@x.test")
+      (store/identifiers-of st {:id 1})
+      (store/drop-challenges! st ["ada@x.test"])
+      (is (= "the test forbids :bump-generation!"
+             (try (store/bump-generation! st {:id 1}) nil (catch clojure.lang.ExceptionInfo e (ex-message e))))
+          "a forbidden method throws")
+      (is (= [:put-challenge! :subject-for :identifiers-of :drop-challenges! :bump-generation!] (abt/calls log))
+          "and every call, the forbidden one included, is in the log in order")
+      (is (= 0 (store/generation inner {:id 1})) "the forbidden call never reached the store"))))
 
 (deftest recording-forwards-the-identifiers-protocol-and-logs-each-call
-  (let [log   (atom [])
-        inner (store/in-memory {:subjects {"ada@x.test" :s} :clock (constantly 0)})
-        st    (abt/recording inner log)]
-    (is (= [true "ada@x.test" true] [(store/attach-identifier! st :s "bob@x.test") (store/primary-of st :s)
-                                     (store/detach-identifier! st :s "bob@x.test")])
-        "each answer is the inner store's")
-    (is (nil? (store/subject-for inner "bob@x.test")) "and the detach reached it as a detach")
-    (is (identical? st (store/put-attach-challenge! st "A" :s 7 "bob@x.test" 9)) "put answers the wrapper, as put-challenge! does")
-    (store/put-attach-challenge! st "B" :s 7 "eve@x.test" 9)
-    (store/put-attach-challenge! inner "C" :t 7 "dan@x.test" 9)
-    (is (= [{:ab/identifier "bob@x.test" :ab/expires-at 9} 1]
-           [(store/take-attach-challenge! st "A" :s 7) (store/drop-attach-challenges! st :s)])
-        "the link reached the inner store and came back, and the drop removed this subject's other one")
-    (is (= {:ab/identifier "dan@x.test" :ab/expires-at 9} (store/take-attach-challenge! inner "C" :t 7))
-        "and no other subject's")
-    (is (= [[:attach-identifier! :s "bob@x.test"] [:primary-of :s] [:detach-identifier! :s "bob@x.test"]
-            [:put-attach-challenge! "A" :s 7 "bob@x.test" 9] [:put-attach-challenge! "B" :s 7 "eve@x.test" 9]
-            [:take-attach-challenge! "A" :s 7] [:drop-attach-challenges! :s]]
-           @log)
-        "and every call is in the log with its arguments, in order")))
+  (doseq [wrap [identity peekless]]
+    (let [log   (atom [])
+          inner (store/in-memory {:subjects {"ada@x.test" :s} :clock (constantly 0)})
+          st    (abt/recording (wrap inner) log)]
+      (is (= [true "ada@x.test" true] [(store/attach-identifier! st :s "bob@x.test") (store/primary-of st :s)
+                                       (store/detach-identifier! st :s "bob@x.test")])
+          "each answer is the inner store's")
+      (is (nil? (store/subject-for inner "bob@x.test")) "and the detach reached it as a detach")
+      (is (identical? st (store/put-attach-challenge! st "A" :s 7 "bob@x.test" 9)) "put answers the wrapper, as put-challenge! does")
+      (store/put-attach-challenge! st "B" :s 7 "eve@x.test" 9)
+      (store/put-attach-challenge! inner "C" :t 7 "dan@x.test" 9)
+      (is (= [{:ab/identifier "bob@x.test" :ab/expires-at 9} 1]
+             [(store/take-attach-challenge! st "A" :s 7) (store/drop-attach-challenges! st :s)])
+          "the link reached the inner store and came back, and the drop removed this subject's other one")
+      (is (= {:ab/identifier "dan@x.test" :ab/expires-at 9} (store/take-attach-challenge! inner "C" :t 7))
+          "and no other subject's")
+      (is (= [[:attach-identifier! :s "bob@x.test"] [:primary-of :s] [:detach-identifier! :s "bob@x.test"]
+              [:put-attach-challenge! "A" :s 7 "bob@x.test" 9] [:put-attach-challenge! "B" :s 7 "eve@x.test" 9]
+              [:take-attach-challenge! "A" :s 7] [:drop-attach-challenges! :s]]
+             @log)
+          "and every call is in the log with its arguments, in order"))))
 
 ;; --- the walk, against a real host ---------------------------------------------------
 

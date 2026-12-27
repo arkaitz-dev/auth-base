@@ -22,16 +22,30 @@
            [java.util.concurrent CountDownLatch TimeUnit]
            [java.util.concurrent.atomic AtomicBoolean]))
 
+(defn- without-peek
+  "`inner` as a store written before 0.22.0: the two required protocols, and no `Peek`."
+  [inner]
+  (reify
+    store/Store
+    (put-challenge! [this t i e] (store/put-challenge! inner t i e) this)
+    (take-challenge! [_ t] (store/take-challenge! inner t))
+    (subject-for [_ i] (store/subject-for inner i))
+    (generation [_ s] (store/generation inner s))
+    (bump-generation! [_ s] (store/bump-generation! inner s))
+    store/Challenges
+    (identifiers-of [_ s] (store/identifiers-of inner s))
+    (drop-challenges! [_ ids] (store/drop-challenges! inner ids))))
+
 (defn- fixture
   "A ceremony over a recording store, with the clock, the log and the
   deliveries the test reads. Non-default values throughout, so a handler or a
   ceremony that ignored its configuration could not coincide with the test."
-  [{:keys [subjects bootstrap forbid deliver! deliver-with-request! ttl-ms normalise on-unknown registers]}]
+  [{:keys [subjects bootstrap forbid deliver! deliver-with-request! ttl-ms normalise on-unknown registers old-store?]}]
   (let [clock      (atom 1000)
         log        (atom [])
         deliveries (atom [])
         inner      (store/in-memory {:subjects subjects :clock #(deref clock)})
-        recorder   (abt/recording inner log (or forbid #{}))]
+        recorder   (abt/recording (if old-store? (without-peek inner) inner) log (or forbid #{}))]
     {:clock      clock
      :log        log
      :deliveries deliveries
@@ -64,6 +78,21 @@
                                                (swap! (.-state inner) assoc-in [:subjects identifier] registers)
                                                registers))))}))
 
+
+;; What a redemption asks, in order and in full (since 0.22.0): whose link it is and that
+;; subject's generation while the link is still there, then the link itself.
+
+(defn- signs-in [token identifier subject]
+  [[:challenge-identifier token] [:subject-for identifier] [:generation subject] [:take-challenge! token]])
+
+(defn- finds-nobody [token identifier]
+  [[:challenge-identifier token] [:subject-for identifier] [:take-challenge! token] [:subject-for identifier]])
+
+(defn- registers-as [token identifier subject]
+  (conj (finds-nobody token identifier) [:on-unknown identifier] [:subject-for identifier] [:generation subject]))
+
+(defn- finds-no-link [token]
+  [[:challenge-identifier token] [:take-challenge! token]])
 
 ;; --- construction ---------------------------------------------------------
 
@@ -144,7 +173,7 @@
     (is (= {:config-key [:on-unknown]}
            (try (ceremony/redeem! ceremony token) nil (catch ExceptionInfo e (ex-data e))))
         "the map answered as the hook, so the call site asks ifn? of it and not fn?")
-    (is (= [[:take-challenge! token] [:subject-for "canon"] [:subject-for "canon"]] @log)
+    (is (= (conj (finds-nobody token "canon") [:subject-for "canon"]) @log)
         (str "and the store was asked under the map's own canon — the library's default would "
              "have spelled it \"ada@x.test\", which is the other half of the same narrowing"))))
 
@@ -239,7 +268,7 @@
         "the store was given the canonical form, not what was typed")
     (is (= {:id 1} (ceremony/redeem! ceremony (abt/token-of (second (first @deliveries)))))
         "so the link redeems to the account that already existed")
-    (is (= [:subject-for "ada@x.test"] (last @log))
+    (is (= [[:subject-for "ada@x.test"]] (filter #(= :subject-for (first %)) @log))
         "and the lookup used the canonical form too — normalised once, at both ends")
     ;; `subject-of` is public and a host may call it with whatever a person
     ;; typed. Through `redeem!` the identifier is already canonical — it was
@@ -316,7 +345,7 @@
       (reset! log [])
       (is (nil? (ceremony/redeem! ceremony (str/join (repeat 43 "A"))))
           "a well-formed token the store never held yields nothing")
-      (is (= [:take-challenge!] (abt/calls log))
+      (is (= [:challenge-identifier :take-challenge!] (abt/calls log))
           "control: a well-formed token does reach the store, so an empty log below means something")
       (doseq [[label value]
               [["nil"                    nil]
@@ -352,7 +381,7 @@
       (reset! log [])
       (is (nil? (ceremony/redeem! ceremony b))
           "and at the boundary itself it does not: a challenge lives *until* expires-at")
-      (is (= [:take-challenge! b] (first @log))
+      (is (= (signs-in b "ada@x.test" {:id 1}) @log)
           "the store still handed the row over — the refusal is the ceremony's policy, not the store's")
       (reset! clock 1499)
       (is (nil? (ceremony/redeem! ceremony b))
@@ -392,8 +421,8 @@
         (reset! log [])
         (is (nil? (ceremony/redeem! ceremony token))
             "no hook, no answer: the redemption yields nothing")
-        (is (= [[:take-challenge! token] [:subject-for "ada@x.test"]] @log)
-            "and the store was asked exactly what it was asked before this key existed")))
+        (is (= (finds-nobody token "ada@x.test") @log)
+            "and nobody else was asked: the store, before the link was taken and after")))
     (testing "present, its answer is the subject — asked once, after the store, canonically, and checked against the store"
       (let [{:keys [ceremony log inner]}
             (fixture {:bootstrap [] :registers minted-by-hook})]
@@ -401,7 +430,7 @@
         (reset! log [])
         (is (= minted-by-hook (ceremony/redeem! ceremony token))
             "what the host's hook answered is what the redemption yields")
-        (is (= [[:take-challenge! token] [:subject-for "ada@x.test"] [:on-unknown "ada@x.test"] [:subject-for "ada@x.test"]] @log)
+        (is (= (registers-as token "ada@x.test" minted-by-hook) @log)
             (str "asked after the store had its say, and with \"ada@x.test\" rather than the "
                  (pr-str raw) " the row holds: a hook handed the raw spelling registers a "
                  "second account for the same person the next time they type it differently"))))
@@ -419,8 +448,7 @@
         (reset! log [])
         (is (= minted-by-hook (ceremony/redeem! ceremony token))
             "the host's rule does not change who answers")
-        (is (= [[:take-challenge! token] [:subject-for "host:Ada@X.test"] [:on-unknown "host:Ada@X.test"]
-                [:subject-for "host:Ada@X.test"]]
+        (is (= (registers-as token "host:Ada@X.test" minted-by-hook)
                @log)
             (str "and the hook is handed exactly what the store was asked about — a hook given "
                  "this library's default while the store was asked the host's form would look for "
@@ -442,24 +470,23 @@
     (let [[subject token] (redeem "nobody@x.test")]
       (is (= minted-by-hook subject)
           "control: with no record and no bootstrap entry, the hook is asked and its answer stands")
-      (is (= [[:take-challenge! token] [:subject-for "nobody@x.test"] [:on-unknown "nobody@x.test"]
-              [:subject-for "nobody@x.test"]] @log)
+      (is (= (registers-as token "nobody@x.test" minted-by-hook) @log)
           "control: and the call shows in this log, so an absence below is an absence"))
     (let [[subject token] (redeem "ada@x.test")]
       (is (= {:id 1} subject)
           "a record wins")
-      (is (= [[:take-challenge! token] [:subject-for "ada@x.test"]] @log)
+      (is (= (signs-in token "ada@x.test" {:id 1}) @log)
           "and the hook is not asked at all — not asked and its answer discarded, not asked"))
     (let [[subject token] (redeem "f@x.test")]
       (is (false? subject)
           "false is a subject like any other, and it comes back as false")
-      (is (= [[:take-challenge! token] [:subject-for "f@x.test"]] @log)
+      (is (= (signs-in token "f@x.test" false) @log)
           (str "and the hook is not asked: an `if-let` where `if-some` belongs would read this "
                "existing account as nobody and hand the host a second one to create")))
     (let [[subject token] (redeem "admin@x.test")]
       (is (= {:ab/identifier "admin@x.test" :ab/bootstrap? true} subject)
           "a bootstrap identity is a subject too (SPEC §12)")
-      (is (= [[:take-challenge! token] [:subject-for "admin@x.test"]] @log)
+      (is (= (signs-in token "admin@x.test" subject) @log)
           "and it is settled before the hook is reached"))))
 
 (deftest redeem!-yields-nothing-when-:on-unknown-declines--and-the-challenge-is-still-spent
@@ -470,7 +497,7 @@
       (reset! log [])
       (is (nil? (ceremony/redeem! ceremony token))
           "a host that declines to register anyone is answered with nothing")
-      (is (= [[:take-challenge! token] [:subject-for "nobody@x.test"] [:on-unknown "nobody@x.test"]] @log)
+      (is (= (conj (finds-nobody token "nobody@x.test") [:on-unknown "nobody@x.test"]) @log)
           (str "and the hook WAS asked — without this entry the nil above is indistinguishable "
                "from the feature not being there at all"))
       ;; The clock is not touched anywhere in this test, so the nil below is a
@@ -481,7 +508,7 @@
       (reset! log [])
       (is (nil? (ceremony/redeem! ceremony token))
           "so a second attempt on the same link yields nothing")
-      (is (= [[:take-challenge! token]] @log)
+      (is (= (finds-no-link token) @log)
           "and stops at the store, which has no row to hand over and no hook to ask"))))
 
 (deftest redeem!-never-asks-:on-unknown-for-a-redemption-that-failed
@@ -495,11 +522,11 @@
       (reset! log [])
       (is (= minted-by-hook (ceremony/redeem! ceremony control))
           "control: a valid token for this identifier does reach the hook")
-      (is (= [[:take-challenge! control] [:subject-for "nobody@x.test"] [:on-unknown "nobody@x.test"]
-              [:subject-for "nobody@x.test"]] @log)
+      (is (= (registers-as control "nobody@x.test" minted-by-hook) @log)
           "control: so every absence below is an absence"))
     (reset! clock 1000)
-    (ceremony/issue! ceremony "nobody@x.test")
+    ;; Another address: the control has just registered the first one.
+    (ceremony/issue! ceremony "late@x.test")
     (let [expired (abt/token-of (second (last @deliveries)))]
       ;; Checked before the index below, so a shorter entry — which is what a hook
       ;; called from somewhere it should not be would append — reds saying the log
@@ -517,18 +544,18 @@
       (reset! log [])
       (is (nil? (ceremony/redeem! ceremony expired))
           "an expired link yields nothing")
-      (is (= [[:take-challenge! expired]] @log)
+      (is (= [[:challenge-identifier expired] [:subject-for "late@x.test"] [:take-challenge! expired]] @log)
           "and registers nobody: the hook sits behind the expiry, not beside it")
       (reset! clock 1499)
       (reset! log [])
       (is (nil? (ceremony/redeem! ceremony expired))
           "and the expired attempt spent it, so winding the clock back changes nothing")
-      (is (= [[:take-challenge! expired]] @log)
+      (is (= (finds-no-link expired) @log)
           "still no hook, and now not even a row"))
     (reset! log [])
     (is (nil? (ceremony/redeem! ceremony never-held))
         "a well-formed token the store never held yields nothing")
-    (is (= [[:take-challenge! never-held]] @log)
+    (is (= (finds-no-link never-held) @log)
         (str "and registers nobody: a hook reached on a token the store never vouched for is"
              " an account for anyone who can type 43 characters"))
     (doseq [[label value] [["a word" "not-a-token"] ["nil" nil]]]
@@ -652,7 +679,7 @@
   ;; A `try` around the store's answer would read a transient outage as "this
   ;; person does not exist" and ask the host to create them again — duplicate
   ;; accounts out of a blip, with nothing anywhere saying why.
-  (let [{:keys [ceremony log deliveries]}
+  (let [{:keys [ceremony log deliveries inner]}
         (fixture {:subjects   {"ada@x.test" {:id 1}}
                   :forbid     #{:subject-for}
                   :registers minted-by-hook})]
@@ -662,8 +689,36 @@
       (is (thrown-with-msg? ExceptionInfo #"the test forbids :subject-for"
                             (ceremony/redeem! ceremony token))
           "the store's failure reaches the caller rather than being answered around")
-      (is (= [[:take-challenge! token] [:subject-for "ada@x.test"]] @log)
-          "and the hook was never asked: the question shows in the log, a registration does not"))))
+      (is (= [[:challenge-identifier token] [:subject-for "ada@x.test"]] @log)
+          "and the hook was never asked: the question shows in the log, a registration does not")
+      (is (some? (get-in (deref (.-state inner)) [:challenges token]))
+          "and the link is not spent on the outage: it works once the store does"))))
+
+(deftest a-store-written-before-Peek-signs-in-registers-and-fails-as-it-did
+  (let [redeem (fn [{:keys [ceremony log deliveries]} identifier]
+                 (ceremony/issue! ceremony identifier)
+                 (let [token (abt/token-of (second (last @deliveries)))]
+                   (reset! log [])
+                   [(try (ceremony/redeem-detail! ceremony token) (catch ExceptionInfo e (ex-message e)))
+                    (map #(if (= token (second %)) (first %) %) @log)]))
+        config {:old-store? true
+                :subjects   {"ada@x.test" {:id 1} "f@x.test" false}
+                :bootstrap  ["admin@x.test"]
+                :registers  minted-by-hook}
+        admin  {:ab/identifier "admin@x.test" :ab/bootstrap? true}]
+    (doseq [[identifier subject] [["ada@x.test" {:id 1}] ["f@x.test" false] ["admin@x.test" admin]]]
+      (is (= [{:ab/subject subject :ab/generation 0 :ab/registered? false}
+              [:take-challenge! [:subject-for identifier] [:generation subject]]]
+             (redeem (fixture config) identifier))
+          (str identifier ": signed in, and the hook not asked")))
+    (is (= [{:ab/subject minted-by-hook :ab/generation 0 :ab/registered? true}
+            [:take-challenge! [:subject-for "new@x.test"] [:on-unknown "new@x.test"] [:subject-for "new@x.test"]
+             [:generation minted-by-hook]]]
+           (redeem (fixture config) "new@x.test"))
+        "an unknown address is registered")
+    (is (= ["the test forbids :subject-for" [:take-challenge! [:subject-for "ada@x.test"]]]
+           (redeem (fixture (assoc config :forbid #{:subject-for})) "ada@x.test"))
+        "a store that fails is a failure, never a registration")))
 
 ;; --- bootstrap ------------------------------------------------------------
 
@@ -865,8 +920,7 @@
      :log        @log}))
 
 (deftest a-redemption-that-starts-between-the-drop-and-the-bump-finds-no-link
-  ;; Out of reach of any order inside revoke!, and so not claimed: a redemption that took
-  ;; its link BEFORE the revocation began and reads the generation after it.
+  ;; A redemption already under way when the revocation begins is revocation_race_test's.
   (let [{:keys [parked? exit revoked redemption generation token log]} (revoke-race ceremony/revoke!)]
     (is (and parked? (= :released exit)) (str "witness: the revocation was held between its acts and let go: " exit))
     (is (= {:ab/subject {:id 1} :ab/generation 1} revoked) "and finished, answering the move its own bump made")
@@ -908,7 +962,7 @@
         (store/put-challenge! inner token raw 1500)
         (reset! log [])
         (auth/redeem! ceremony token)
-        (is (= [[:take-challenge! token] [:subject-for n] [:on-unknown n] [:subject-for n]] @log)
+        (is (= (registers-as token n "minted-by-hook") @log)
             (str rule ": redeeming a raw row asked the store and the hook for exactly that form"))))))
 
 ;; --- :on-unknown's answer is checked -------------------------------------------
@@ -946,8 +1000,8 @@
     (let [token (abt/token-of (second (last @deliveries)))]
       (reset! log [])
       (is (= {:id 1} (ceremony/redeem! ceremony token)))
-      (is (= [[:take-challenge! token] [:subject-for "ada@x.test"]] @log)
-          "one question to the store: the second is asked at registration only"))))
+      (is (= (signs-in token "ada@x.test" {:id 1}) @log)
+          "one question about who it is: the second is asked at registration only"))))
 
 (deftest a-ttl-longer-than-the-clock-has-left-saturates-the-expiry--and-issue!-still-works
   ;; Every value `ceremony` accepts must be one `issue!` can use: a sum that overflowed

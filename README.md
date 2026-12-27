@@ -397,6 +397,7 @@ its own router — or under none, as `harness/` does with a `case` over the URI.
 (auth/issue!  ceremony identifier)   ; => nil, always, whatever the address is
 (auth/issue!  ceremony identifier request)   ; the same, handing a :deliver-with-request! its request
 (auth/redeem! ceremony token)        ; => a subject, or nil
+(auth/redeem-detail! ceremony token) ; => {:ab/subject s :ab/generation g :ab/registered? b}, or nil
 (auth/revoke! ceremony subject)      ; => the move, and every session of theirs dies
 ```
 
@@ -432,6 +433,16 @@ this browser and in any other, with any store, including the cookie. It also dro
 links issued for that subject and not used yet (since 0.8.0): after a mailbox is
 recovered, those are exactly what its intruder holds. A link asked for before "sign out
 everywhere" no longer works after it; ask for another.
+
+A link being redeemed at that very moment is covered too (since 0.22.0), by the handlers
+and over a store that implements `store/Peek`, as both shipped ones do; the instant in
+which a redemption registers a new account is the one exception. If you sign people
+in yourself, establish with the generation the redemption read, not with a later one:
+
+```clojure
+(when-some [{:ab/keys [subject generation]} (auth/redeem-detail! ceremony token)]
+  (auth/establish ceremony response subject generation))
+```
 
 `revoke!` answers the move, `{:ab/subject subject :ab/generation g}` (since 0.18.0).
 `(auth/re-establish response (:session request) move)` keeps the browser that asked
@@ -566,6 +577,11 @@ sign-in's 429 uses.
   (bump-generation! [store subject]))
 ```
 
+`store/Challenges` is required too, and `store/Identifiers` and `store/Peek` are optional;
+their docstrings say what each buys. `Peek` is one read, `(challenge-identifier store
+token)`, and without it a "sign out everywhere" that lands in the middle of a redemption
+does not end the session being born.
+
 **`take-challenge!` must be atomic.** "Redeemed at most once" is the whole security of
 a secret that travels by email, and an implementation that reads and then deletes has a
 window in which two readers both see the row. A test that does not run two callers
@@ -585,7 +601,7 @@ its revocation generation on every request, so a value the store will never answ
 would be a session no revocation can end. **The ceremony checks it**: after your hook
 answers, it asks `subject-for` once more for the same identifier and refuses — by name,
 echoing neither the address nor the subject — a hook whose answer the store does not give
-back. That second read happens at registration only; an ordinary sign-in never pays it.
+back. That read happens at registration only; an ordinary sign-in never pays it.
 So `subject-for` must see your hook's write the moment the hook returns — read your own
 writes: a lagging replica, a cached negative answer, or a registration still uncommitted
 in a transaction of yours would have every new account refused.

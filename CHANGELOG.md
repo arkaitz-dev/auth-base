@@ -6,6 +6,20 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.22.0 — unreleased
+
+- **Fixed:** a "sign out everywhere" that landed while a link was being redeemed, after the
+  link was taken and before the session was written, did not end that session. A redemption
+  now reads the subject's generation before it takes the link. Over the shipped stores and
+  handlers there is nothing to do. **A store of your own** implements the new optional
+  `store/Peek`, one read; without it, that moment stays open as it was. **A host that calls
+  `redeem!` and `establish` itself** uses `redeem-detail!` and passes its `:ab/generation`
+  as `establish`'s new fourth argument.
+- **Changed:** a store that fails while a link is being redeemed no longer spends the link
+  when it fails before taking it. An account that appears just as the link is taken,
+  made by somebody else, is not signed in by it: that link is spent and the next one works.
+- **Added:** `auth/redeem-detail!`, on the facade.
+
 ## 0.21.11 — 2026-12-26
 
 - **Changed:** auth-base depends on web-base 0.37.0, where it named 0.36.0. Nothing of

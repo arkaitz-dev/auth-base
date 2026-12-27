@@ -448,7 +448,7 @@
      :redeem
      (fn [request]
        (let [return-to (local-path (get-in request [:session :ab/return-to]))
-             {subject :ab/subject registered? :ab/registered? :as redeemed}
+             {subject :ab/subject generation :ab/generation registered? :ab/registered? :as redeemed}
              (some->> (token-of redeem-path (:uri request))
                       (ceremony/redeem-detail! ceremony))]
          (-> (if (some? redeemed)
@@ -466,7 +466,7 @@
                                                                :else (or return-to after-login))
                                                              :see-other)
                                     (seq keep-session) (assoc :session (select-keys (:session request) keep-session)))
-                                  subject)
+                                  subject generation)
                spent)
              (response/header "Referrer-Policy" "no-referrer")
              no-store)))

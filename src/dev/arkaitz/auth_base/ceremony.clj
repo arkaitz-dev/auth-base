@@ -285,7 +285,9 @@
   "Spends `token` and returns the subject it attests, or nil.
 
   The challenge is consumed before it is judged: an expired token is spent by
-  the attempt that found it expired, so there is no second look at it.
+  the attempt that found it expired, so there is no second look at it. A store that
+  implements `Peek` is asked whose it is before that (since 0.22.0), and failing there
+  leaves it unspent.
 
   **`:on-unknown` is asked last, and only here.** `subject-for` must never
   create — an account comes into being by the host's act — and this is the one
@@ -313,35 +315,69 @@
   [ceremony token]
   (:ab/subject (redeem-detail! ceremony token)))
 
-(defn redeem-detail!
-  "`redeem!`, answering `{:ab/subject s :ab/registered? b}` or nil: whether this
-  redemption is the one that registered the account through `:on-unknown`, which is
-  when a subject with a single way in is asked for another (SPEC §18)."
-  [{:keys [store clock normalise on-unknown] :as ceremony} token]
-  (when (token/well-formed? token)
-    (when-let [row (store/take-challenge! store token)]
-      (when (< (clock) (:ab/expires-at row))
-        (let [identifier (:ab/identifier row)]
-          (if-some [subject (subject-of ceremony identifier)]
-            {:ab/subject subject :ab/registered? false}
-            (when on-unknown
-              (let [canonical (normalise identifier)]
-                (when-some [minted (on-unknown canonical)]
-                  (when-not (= minted (store/subject-for store canonical))
-                    ;; Neither the identifier, which is a person's address, nor either
-                    ;; subject: what a host logs from an exception's data is its own.
-                    (throw (ex-info (str "auth-base: :on-unknown returned a subject that subject-for does"
-                                         " not answer for the same identifier, so a session established"
-                                         " with it could never be revoked (SPEC §10): return what the"
-                                         " store will answer from now on")
-                                    {:config-key [:on-unknown]})))
-                  {:ab/subject minted :ab/registered? true})))))))))
-
 (defn generation
-  "The subject's current revocation generation, to be carried by the session
-  it is about to establish."
+  "The subject's current revocation generation. For a session born of a proof, the one
+  that counts was read before the proof was spent: `redeem-detail!` answers it."
   [{:keys [store]} subject]
   (store/generation store subject))
+
+(defn- at-generation
+  "`{:ab/subject s :ab/generation g}` for whoever `identifier` belongs to, or nil."
+  [ceremony identifier]
+  (when-some [subject (subject-of ceremony identifier)]
+    {:ab/subject subject :ab/generation (generation ceremony subject)}))
+
+(defn- register-unknown!
+  "The account `:on-unknown` makes for an identifier that has just been attested, or nil."
+  [{:keys [store normalise on-unknown] :as ceremony} identifier]
+  (when on-unknown
+    (let [canonical (normalise identifier)]
+      (when-some [minted (on-unknown canonical)]
+        (when-not (= minted (store/subject-for store canonical))
+          ;; Neither the identifier, which is a person's address, nor either
+          ;; subject: what a host logs from an exception's data is its own.
+          (throw (ex-info (str "auth-base: :on-unknown returned a subject that subject-for does"
+                               " not answer for the same identifier, so a session established"
+                               " with it could never be revoked (SPEC §10): return what the"
+                               " store will answer from now on")
+                          {:config-key [:on-unknown]})))
+        ;; After the check, since a store may refuse the generation of what is no subject
+        ;; of its own. A revocation of the account between its making and this read is not
+        ;; seen.
+        {:ab/subject minted :ab/generation (generation ceremony minted) :ab/registered? true}))))
+
+(defn redeem-detail!
+  "`redeem!`, answering `{:ab/subject s :ab/generation g :ab/registered? b}` or nil.
+
+  `:ab/registered?` is whether this redemption is the one that registered the account
+  through `:on-unknown`, which is when a subject with a single way in is asked for another
+  (SPEC §18).
+
+  `:ab/generation` is what `session/establish` takes as its last argument (since 0.22.0):
+  the subject's generation as it was while the link was still there, over a store that
+  implements `store/Peek`. A revocation drops the subject's links and then moves the
+  generation, so one that lands inside this redemption either takes the link away from it
+  or moves past the generation answered here; read once the link is gone, the generation
+  could be the one that revocation set, and the session would outlive it.
+
+  An account that appears between the two reads, which this redemption did not make, is
+  not signed in: nobody read its generation in time. Its link is spent and the next one
+  works."
+  [{:keys [store clock] :as ceremony} token]
+  (when (token/well-formed? token)
+    (let [peeks? (satisfies? store/Peek store)
+          known  (when peeks? (some->> (store/challenge-identifier store token) (at-generation ceremony)))]
+      ;; Taken whatever the peek said: consumed before it is judged.
+      (when-let [row (store/take-challenge! store token)]
+        (when (< (clock) (:ab/expires-at row))
+          (let [identifier (:ab/identifier row)]
+            (if known
+              (assoc known :ab/registered? false)
+              ;; `if-some`, not truth: `false` is a subject like any other.
+              (if-some [subject (subject-of ceremony identifier)]
+                (when-not peeks?
+                  {:ab/subject subject :ab/generation (generation ceremony subject) :ab/registered? false})
+                (register-unknown! ceremony identifier)))))))))
 
 (declare revoke-to!)
 

@@ -56,6 +56,35 @@
   [box identifier]
   (:link (last (filter #(= identifier (:identifier %)) @box))))
 
+(defn- without-peek
+  "`recorder` as a store that does not implement `Peek`: a redemption asks which kind it
+  has, and must be told what the store under the recorder would tell it."
+  [recorder]
+  (reify
+    store/Store
+    (put-challenge! [this token identifier expires-at]
+      (store/put-challenge! recorder token identifier expires-at)
+      this)
+    (take-challenge! [_ token] (store/take-challenge! recorder token))
+    (subject-for [_ identifier] (store/subject-for recorder identifier))
+    (generation [_ subject] (store/generation recorder subject))
+    (bump-generation! [_ subject] (store/bump-generation! recorder subject))
+
+    store/Challenges
+    (identifiers-of [_ subject] (store/identifiers-of recorder subject))
+    (drop-challenges! [_ identifiers] (store/drop-challenges! recorder identifiers))
+
+    store/Identifiers
+    (attach-identifier! [_ subject identifier] (store/attach-identifier! recorder subject identifier))
+    (detach-identifier! [_ subject identifier] (store/detach-identifier! recorder subject identifier))
+    (primary-of [_ subject] (store/primary-of recorder subject))
+    (put-attach-challenge! [this token subject generation identifier expires-at]
+      (store/put-attach-challenge! recorder token subject generation identifier expires-at)
+      this)
+    (take-attach-challenge! [_ token subject generation]
+      (store/take-attach-challenge! recorder token subject generation))
+    (drop-attach-challenges! [_ subject] (store/drop-attach-challenges! recorder subject))))
+
 (defn recording
   "`inner`, with every call appended to `log` as `[method & args]`. A method named in
   `forbid` records the call and *then* throws, so that a `catch` anywhere in the module
@@ -66,7 +95,8 @@
              (swap! log conj call)
              (when (forbid (first call))
                (throw (ex-info (str "the test forbids " (first call)) {:call call}))))]
-     (reify
+     (cond->
+      (reify
        store/Store
        (put-challenge! [this token identifier expires-at]
          (note! [:put-challenge! token identifier expires-at])
@@ -84,6 +114,11 @@
        (bump-generation! [_ subject]
          (note! [:bump-generation! subject])
          (store/bump-generation! inner subject))
+
+       store/Peek
+       (challenge-identifier [_ token]
+         (note! [:challenge-identifier token])
+         (store/challenge-identifier inner token))
 
        store/Challenges
        (identifiers-of [_ subject]
@@ -114,7 +149,8 @@
          (store/take-attach-challenge! inner token subject generation))
        (drop-attach-challenges! [_ subject]
          (note! [:drop-attach-challenges! subject])
-         (store/drop-attach-challenges! inner subject))))))
+         (store/drop-attach-challenges! inner subject)))
+       (not (satisfies? store/Peek inner)) without-peek))))
 
 (defn calls
   "The method names in `log`, in order."

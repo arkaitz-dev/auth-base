@@ -312,6 +312,10 @@
   (generation [_ subject] (generation ds subject))
   (bump-generation! [_ subject] (bump-generation! ds subject))
 
+  store/Peek
+  (challenge-identifier [_ token]
+    (:identifier (one ds "SELECT identifier FROM login_challenge WHERE token = ?" token)))
+
   store/Challenges
   (identifiers-of [_ subject]
     ;; The primary is read from `account` too: an account an earlier version registered

@@ -492,7 +492,10 @@
         (str "precondition: every source of the module was found: " (pr-str namespaces)))
     (is (some #{'dev.arkaitz.auth-base.token} namespaces)
         "precondition: including the one that holds the generator")
-    (doseq [n namespaces] (require n :reload)))
+    ;; All but the protocols: whatever was compiled against them, this suite's own stores
+    ;; included, would no longer satisfy the reloaded ones for the rest of the run. The
+    ;; namespace is still inspected below, so a delay it grew and a test forced would show.
+    (doseq [n (remove #{'dev.arkaitz.auth-base.store} namespaces)] (require n :reload)))
   (is (= [] (violations))
       "no var root reaches a SecureRandom, and no delay is forced while loading")
   (is (= clojure.lang.Delay (class (var-get #'dev.arkaitz.auth-base.token/random)))

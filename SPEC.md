@@ -206,7 +206,8 @@ rows are never rewritten by this library: `check-identifiers!` refuses a boot th
 any left, and the operator decides, because two rows that become one are two people.
 
 **How an account comes into being, since the three calls do not say.** `redeem!` asks
-the store who an identifier belongs to, and `subject-for` **must not create** — an
+the store who an identifier belongs to — before it takes the link, over a store with `Peek`,
+and once more after when there was nobody (§10) — and `subject-for` **must not create** — an
 account is the host's act, never a side effect of someone typing an address. That left
 open registration unbuildable: the token is spent, the identifier is attested, and the
 host was told nothing. The ceremony therefore takes an optional `:on-unknown`, a
@@ -221,7 +222,7 @@ has already vouched for it. `issue!` still asks nothing and still branches on no
 **The obligation that comes with it, and it is the host's.** What the hook returns must
 be `=` to what `subject-for` answers for that identifier from then on, and to what
 `revoke!` is called with. **Checked since 2026-09-27**: the ceremony asks the store once
-more, at registration only, and refuses a hook whose answer the store does not give back
+more after the hook, at registration only, and refuses a hook whose answer the store does not give back
 (it had said this "cannot be checked without asking a question already answered" — one
 read at registration is a small price for a revocation that works; it asks in return that
 `subject-for` read the hook's write at once — no lagging replica, no cached miss). The cost of breaking
@@ -260,6 +261,9 @@ be retried (§17).
 `take-challenge!` is the load-bearing one: **it must be atomic**, because "redeem at
 most once" is the whole security of a link that travels by email, and a store that
 reads and then deletes has a window.
+
+Beside it, `Challenges` is required (§10), and `Identifiers` (§18) and `Peek` (§10) are
+optional.
 
 **An in-memory implementation ships with the library**, so the harness runs with no
 infrastructure at all — exactly as web-base ships Ring's `cookie-store` so its demo
@@ -407,9 +411,32 @@ second protocol every store implements beside `Store`, checked at construction:
 A bootstrap subject has no record, so its links are found by the identifier it
 carries. The links are dropped **before** the generation moves: the other order lets a
 redemption that starts between the two take a link and read the new generation, and
-survive the revocation it raced. The move sits in a `finally`, so a store that fails to
+survive the revocation it raced. That order is half of it: see the amendment of 0.22.0
+below. The move sits in a `finally`, so a store that fails to
 drop still ends every session before the failure reaches the caller. The cost, accepted:
 a link somebody asked for before "sign out everywhere" no longer works after it.
+
+**Amended 2026-12-27 (0.22.0): a redemption reads the generation before it takes the
+link.** It used to take the link and read the generation afterwards, so a revocation that
+landed whole between the two found no link to drop and had already moved the number the
+session was about to carry: the session outlived it. Now the redemption asks whose link it
+is, reads that subject's generation, and only then takes the link. A revocation drops and
+then moves, so wherever it lands it either takes the link away or moves past the number
+read. The read is a third protocol, **optional**, which both shipped stores implement:
+
+```clojure
+(defprotocol Peek
+  (challenge-identifier [store token]))    ; whose link it is, or nil; removes and judges nothing
+```
+
+Over a store without it a redemption works as before, with that moment open. The same for a
+host that signs people in itself with `redeem!` and the three-argument `establish`: it
+takes `redeem-detail!`'s `:ab/generation` and passes it as the fourth. Two consequences.
+An account that appears between the two reads, made by somebody else, is not signed in,
+since nobody read its generation in time: its link is spent and the next one works. And
+one moment stays open: a redemption that registers its account through `:on-unknown` reads
+the generation once the hook has answered and been checked, so a revocation of that account
+between its making and that read is not caught.
 
 ## 11 · Anti-enumeration, and the rate limit
 

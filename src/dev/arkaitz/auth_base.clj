@@ -65,6 +65,11 @@
   "`(redeem! ceremony token)` → the subject, or nil. At most once, ever."
   ceremony/redeem!)
 
+(def redeem-detail!
+  "`(redeem-detail! ceremony token)` → `{:ab/subject s :ab/generation g :ab/registered? b}`
+  or nil: `redeem!` with the generation `establish` should carry (since 0.22.0)."
+  ceremony/redeem-detail!)
+
 (def revoke!
   "`(revoke! ceremony subject)` → the move, `{:ab/subject subject :ab/generation g}`,
   and every session of that subject dies at its next request. Revocation ends a person,
@@ -124,7 +129,9 @@
 
 (def establish
   "`(establish ceremony response subject)` → the response carrying that
-  subject's session, marked for rotation in the same act."
+  subject's session, marked for rotation in the same act. With a fourth argument, the
+  generation `redeem-detail!` answered, a revocation that lands while the link is being
+  redeemed ends this session too (since 0.22.0)."
   session/establish)
 
 (def end
