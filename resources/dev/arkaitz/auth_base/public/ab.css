@@ -71,3 +71,27 @@
 .ab-everywhere { background: transparent; color: var(--ab-accent); }
 
 .ab-sign-in { color: var(--ab-accent); }
+
+.ab-list { margin: 0 0 var(--ab-gap); padding: 0; list-style: none; }
+
+.ab-item { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--ab-gap) / 2); padding: 0.25em 0; }
+
+.ab-primary { color: var(--ab-muted); font-size: 0.9rem; }
+
+.ab-remove { margin: 0 0 0 auto; }
+
+.ab-remove .ab-submit { padding: 0.25em 0.75em; background: transparent; color: var(--ab-accent); }
+
+.ab-passkey, .ab-passkeys { margin: var(--ab-gap) 0 0; }
+
+.ab-passkey[hidden] { display: none; }
+
+.ab-passkey .ab-submit { background: transparent; color: var(--ab-accent); }
+
+.ab-passkey-failed, .ab-passkey-limited { margin: calc(var(--ab-gap) / 2) 0 0; }
+
+.ab-subtitle { margin: 0; font-size: 1.1rem; }
+
+.ab-remove-all { margin: var(--ab-gap) 0 0; }
+
+.ab-remove-all .ab-submit { margin: calc(var(--ab-gap) / 2) 0 0; background: transparent; color: var(--ab-danger); border-color: var(--ab-danger); }

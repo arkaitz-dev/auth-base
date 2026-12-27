@@ -3,6 +3,7 @@
   (:gen-class)
   (:require [demo.app :as app]
             [dev.arkaitz.auth-base.console :as console]
+            [dev.arkaitz.auth-base.web :as auth-web]
             [dev.arkaitz.web-base :as wb]
             [dev.arkaitz.web-base.session :as session]))
 
@@ -27,7 +28,9 @@
         key* (session-key)
         ceremony (app/ceremony
                   {:base-url base
-                   :deliver! console/deliver!})]
+                   :deliver! console/deliver!
+                   :notify! (fn [identifier message request]
+                              (println (str "  To: " identifier "\n" (:text (auth-web/mail request message)))))})]
     (println (str "  Demo on " base))
     (println "  accounts:  ada@example.test, alan@example.test")
     (println "  bootstrap: root@example.test (no record anywhere)")

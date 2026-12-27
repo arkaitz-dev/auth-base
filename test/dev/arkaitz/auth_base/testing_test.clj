@@ -129,6 +129,23 @@
              @log)
           "and every call is in the log with its arguments, in order"))))
 
+(deftest recording-forwards-the-passkeys-protocol-and-logs-each-call
+  (let [log   (atom [])
+        inner (store/in-memory {:clock (constantly 0)})
+        st    (abt/recording inner log)
+        row   {:ab/credential-id "id" :ab/sign-count 1 :ab/backed-up? false :ab/created-at 5}]
+    (is (identical? st (store/put-passkey-challenge! st "C" :s 7 9)) "put answers the wrapper, as put-challenge! does")
+    (is (= {:ab/expires-at 9} (store/take-passkey-challenge! st "C" :s 7)) "the challenge reached the inner store and came back")
+    (is (= [true true] [(store/add-passkey! st :s 0 row) (store/use-passkey! st :s "id" 2 true)]) "each answer is the inner store's")
+    (is (= (assoc row :ab/subject :s :ab/sign-count 2 :ab/backed-up? true) (store/passkey-by-id inner "id")) "so did the passkey and its use")
+    (is (= [2 [2] {:ab/removed 1 :ab/generation 1} 0] [(:ab/sign-count (store/passkey-by-id st "id")) (map :ab/sign-count (store/passkeys-of st :s))
+                        (store/remove-passkeys! st :s) (count (store/passkeys-of inner :s))])
+        "and what it holds is read, and removed, through the wrapper")
+    (is (= [[:put-passkey-challenge! "C" :s 7 9] [:take-passkey-challenge! "C" :s 7] [:add-passkey! :s 0 row] [:use-passkey! :s "id" 2 true]
+            [:passkey-by-id "id"] [:passkeys-of :s] [:remove-passkeys! :s]]
+           @log)
+        "and every call is in the log with its arguments, in order")))
+
 ;; --- the walk, against a real host ---------------------------------------------------
 
 (defn- host

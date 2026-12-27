@@ -9,7 +9,8 @@
 (def auth-paths
   "Where auth-base's routes are mounted: handed to the plugin, and to the identity slot
   so its buttons post where the plugin listens."
-  {:login-path "/entrar" :logout-path "/salir" :revoke-path "/revocar"})
+  {:login-path "/entrar" :logout-path "/salir" :revoke-path "/revocar"
+   :identifiers-path "/direcciones"})
 
 (defn shell-layout
   "The outermost layout of every page, and an ordinary function of one slot map."

@@ -9,6 +9,8 @@
     returned nil for a known and an unknown address\" proves nothing unless the store
     can say it was never asked (SPEC §11).
   - `view-states` — the five states a login view receives, to render each in a test.
+  - `authenticator`, `make-passkey` and `sign-with-passkey` — a fingerprint reader made of
+    software (since 0.22.0), for a host with `:passkeys`.
   - `sign-in`, `open-link` and `sign-out` — the walk a person takes, over web-base's
     test browser, and `mailbox-reader`, what `sign-in` reads a link's token with (since
     0.9.0). A host on the JDBC store reads it with
@@ -16,8 +18,13 @@
     does not load next.jdbc."
   (:require [clojure.string :as str]
             [dev.arkaitz.auth-base.ceremony :as ceremony]
+            [dev.arkaitz.auth-base.passkey :as passkey]
             [dev.arkaitz.auth-base.store :as store]
-            [dev.arkaitz.web-base.testing :as wbt]))
+            [dev.arkaitz.web-base.testing :as wbt])
+  (:import [java.nio ByteBuffer]
+           [java.nio.charset StandardCharsets]
+           [java.security KeyPair KeyPairGenerator Signature]
+           [java.security.spec ECGenParameterSpec]))
 
 (deftype Clock [now]
   clojure.lang.IFn
@@ -58,7 +65,8 @@
 
 (defn- without-peek
   "`recorder` as a store that does not implement `Peek`: a redemption asks which kind it
-  has, and must be told what the store under the recorder would tell it."
+  has, and must be told what the store under the recorder would tell it. Nor `Passkeys`,
+  which came later than `Peek`: a store without the one is taken to lack the other."
   [recorder]
   (reify
     store/Store
@@ -149,7 +157,31 @@
          (store/take-attach-challenge! inner token subject generation))
        (drop-attach-challenges! [_ subject]
          (note! [:drop-attach-challenges! subject])
-         (store/drop-attach-challenges! inner subject)))
+         (store/drop-attach-challenges! inner subject))
+
+       store/Passkeys
+       (put-passkey-challenge! [this challenge subject generation expires-at]
+         (note! [:put-passkey-challenge! challenge subject generation expires-at])
+         (store/put-passkey-challenge! inner challenge subject generation expires-at)
+         this)
+       (take-passkey-challenge! [_ challenge subject generation]
+         (note! [:take-passkey-challenge! challenge subject generation])
+         (store/take-passkey-challenge! inner challenge subject generation))
+       (add-passkey! [_ subject generation passkey]
+         (note! [:add-passkey! subject generation passkey])
+         (store/add-passkey! inner subject generation passkey))
+       (passkey-by-id [_ credential-id]
+         (note! [:passkey-by-id credential-id])
+         (store/passkey-by-id inner credential-id))
+       (passkeys-of [_ subject]
+         (note! [:passkeys-of subject])
+         (store/passkeys-of inner subject))
+       (use-passkey! [_ subject credential-id sign-count backed-up?]
+         (note! [:use-passkey! subject credential-id sign-count backed-up?])
+         (store/use-passkey! inner subject credential-id sign-count backed-up?))
+       (remove-passkeys! [_ subject]
+         (note! [:remove-passkeys! subject])
+         (store/remove-passkeys! inner subject)))
        (not (satisfies? store/Peek inner)) without-peek))))
 
 (defn calls
@@ -169,6 +201,63 @@
       (assoc form :spent? true)
       (assoc form :limited? true)
       {:confirm? true :action link :field field}])))
+
+;; --- an authenticator -----------------------------------------------------------
+
+(defn authenticator
+  "A device that holds passkeys, empty: what `make-passkey` puts them in and
+  `sign-with-passkey` signs with. **It proves the wiring and not the verification**: it
+  and what checks it come from this library, and would share a mistake."
+  []
+  (atom []))
+
+(defn- client-data [{:keys [origin]} type challenge]
+  (.getBytes (str "{\"type\":\"" type "\",\"challenge\":\"" challenge "\",\"origin\":\"" origin "\",\"crossOrigin\":false}")
+             StandardCharsets/UTF_8))
+
+(defn- authenticator-data
+  "Present, verified, and backed up as a phone's passkeys are, over `flags`."
+  [{:keys [^String rp-id]} flags sign-count ^bytes attested]
+  (let [bb (ByteBuffer/allocate (+ 37 (alength attested)))]
+    (.put bb ^bytes (passkey/sha-256 (.getBytes rp-id StandardCharsets/UTF_8)))
+    (.put bb (unchecked-byte (bit-or 0x1d (int flags))))
+    (.putInt bb (unchecked-int sign-count))
+    (.put bb attested)
+    (.array bb)))
+
+(defn make-passkey
+  "Makes a passkey for `subject` on `authenticator` and answers what the browser posts to
+  add it, as `auth/add-passkey!` takes it."
+  [authenticator {:keys [passkeys]} subject challenge]
+  (let [^KeyPair pair (.generateKeyPair (doto (KeyPairGenerator/getInstance "EC") (.initialize (ECGenParameterSpec. "secp256r1"))))
+        id   (.getBytes (str (random-uuid)) StandardCharsets/US_ASCII)
+        bb   (doto (ByteBuffer/allocate (+ 18 (alength id))) (.position 16) (.putShort (short (alength id))) (.put id))]
+    (swap! authenticator conj {:id (passkey/encode id) :pair pair :user-handle (ceremony/user-handle subject)})
+    {:challenge          challenge
+     :credential-id      (passkey/encode id)
+     :client-data        (passkey/encode (client-data passkeys "webauthn.create" challenge))
+     :authenticator-data (passkey/encode (authenticator-data passkeys 0x40 0 (.array bb)))
+     :public-key         (passkey/encode (.getEncoded (.getPublic pair)))
+     :algorithm          -7}))
+
+(defn sign-with-passkey
+  "What the browser posts to sign in with the passkey made last on `authenticator`, as
+  `auth/redeem-passkey!` takes it. `sign-count` is what the device's counter says; 0,
+  which most of them always answer, by default."
+  ([authenticator ceremony challenge] (sign-with-passkey authenticator ceremony challenge 0))
+  ([authenticator {:keys [passkeys]} challenge sign-count]
+   (let [{:keys [id ^KeyPair pair user-handle]} (or (peek @authenticator)
+                                                    (throw (ex-info "auth-base testing: that authenticator holds no passkey" {})))
+         cd  ^bytes (client-data passkeys "webauthn.get" challenge)
+         ad  ^bytes (authenticator-data passkeys 0 sign-count (byte-array 0))
+         sig (.sign (doto (Signature/getInstance "SHA256withECDSA")
+                      (.initSign (.getPrivate pair)) (.update ad) (.update ^bytes (passkey/sha-256 cd))))]
+     {:challenge          challenge
+      :credential-id      id
+      :client-data        (passkey/encode cd)
+      :authenticator-data (passkey/encode ad)
+      :signature          (passkey/encode sig)
+      :user-handle        user-handle})))
 
 ;; --- the walk ---------------------------------------------------------------------
 

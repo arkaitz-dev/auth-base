@@ -119,6 +119,31 @@
   address of your own this way, or it will not match the account it names."
   ceremony/normalise)
 
+;; --- Passkeys (SPEC §19): with `:passkeys` in the ceremony ---------------
+
+(def issue-passkey-challenge!
+  "`(issue-passkey-challenge! ceremony)` → what a browser signs to sign in;
+  `(issue-passkey-challenge! ceremony subject generation)`, to add a passkey."
+  ceremony/issue-passkey-challenge!)
+
+(def redeem-passkey!
+  "`(redeem-passkey! ceremony posted)` → what `redeem-detail!` answers, or nil."
+  ceremony/redeem-passkey!)
+
+(def add-passkey!
+  "`(add-passkey! ceremony subject generation posted request)` → whether it was added."
+  ceremony/add-passkey!)
+
+(def passkeys-of
+  "`(passkeys-of ceremony subject)` → the passkeys the subject signs in with, oldest first."
+  ceremony/passkeys-of)
+
+(def remove-passkeys!
+  "`(remove-passkeys! ceremony subject request)` → every passkey of the subject removed and
+  the subject revoked; answers the move, as `revoke!` does. For the page's button, and for
+  an operator when somebody loses a device: `revoke!` alone leaves the passkeys."
+  ceremony/remove-passkeys!)
+
 ;; --- The seam with any Ring host -----------------------------------------
 
 (def subject-fn

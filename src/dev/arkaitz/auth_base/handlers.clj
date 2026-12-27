@@ -24,6 +24,11 @@
   the disagreement is silent: the form posts where nothing listens, or the POST finds
   no identifier and answers the ordinary page, and nobody can sign in.
 
+  With `:passkeys` in the ceremony (since 0.22.0, SPEC §19) no state is added: the four
+  that draw the sign-in form carry `:passkey`, what a passkey form needs, and
+  `:passkey-failed? true` after one that signed nobody in; the addresses page's carries
+  `:passkey` and `:passkeys`. A view that reads neither is the page it was.
+
   Three details are security, not ergonomics:
 
   **No GET redeems, and the page that carries the token sends no Referer.** Opening a
@@ -108,6 +113,10 @@
 (def ^:private identifiers-flags
   "What `?ab=` may say on the identifiers page, each a state key `:identifiers-view` reads."
   {"sent" :sent? "added" :added? "taken" :taken? "removed" :removed? "spent" :spent? "welcome" :welcome?})
+
+(def ^:private passkeys-flags
+  "The same, only with `:passkeys` in the ceremony."
+  {"passkey-added" :passkey-added? "passkeys-removed" :passkeys-removed? "passkey-failed" :passkey-failed?})
 
 (defn- token-of
   "The path segment after the redemption path, or nil. Percent-decoding is not
@@ -227,6 +236,21 @@
                                ", which could not be logged; " consequence))))
          nil)))
 
+(def ^:private passkey-fields
+  [:challenge :credential-id :client-data :authenticator-data :public-key :signature :user-handle])
+
+(defn- posted-passkey
+  "What the script posts, as the ceremony's acts take it. Bounded and decoded there."
+  [request]
+  (let [params (:form-params request)]
+    (assoc (into {} (map (juxt identity #(get params (name %)))) passkey-fields)
+           :algorithm (let [a (get params "algorithm")] (when (string? a) (parse-long a))))))
+
+(defn- challenge-response [challenge]
+  (-> (response/response challenge) (response/content-type "text/plain; charset=utf-8") no-store))
+
+(defn- refused [status] (-> (response/response "") (response/status status) no-store))
+
 (defn handlers
   "The handlers, as a map — the redemption path's GET is `:confirm`, its POST
   `:redeem`, and `:revoke` is there only under a `:revoke-path`. Mount them yourself,
@@ -306,6 +330,12 @@
                    names, a bootstrap identity's map included: guard a query with
                    `auth/account?`
 
+  With `:passkeys` in the ceremony, an `:identifiers-path` is required — it is where they
+  are added and removed — and five POSTs more are mounted: `<login-path>/passkey/challenge`
+  and `/passkey/sign-in`, `<identifiers-path>/passkeys/challenge`, `/passkeys/add` and
+  `/passkeys/remove`. A challenge is counted by the same `:rate-limit` as a link and apart
+  from it: its key is `\"passkey \"` and the source.
+
   The POST handler reads `:form-params`, so the host's stack must have parsed
   the body — `ring.middleware.params/wrap-params`, which web-base already
   applies. CSRF is the host's too, for the same reason: web-base has it, and a
@@ -331,6 +361,9 @@
              [:identifiers-view] nil))
     ;; Every piece the acts need, refused at boot rather than at somebody's click.
     (ceremony/attaching! ceremony))
+  (when (and (:passkeys ceremony) (nil? identifiers-path))
+    (fail! "the ceremony's :passkeys need an :identifiers-path, where they are added and removed"
+           [:identifiers-path] nil))
   (when-not (or (nil? recent-ms) (pos-int? recent-ms))
     (fail! ":recent-ms must be a positive whole number of milliseconds" [:recent-ms] recent-ms))
   (doseq [k [:on-logout :on-revoke :welcome?]]
@@ -358,8 +391,27 @@
         sent         (no-store (response/redirect (str login-path "?ab=sent") :see-other))
         spent        (no-store (response/redirect (str login-path "?ab=spent") :see-other))
         blank        (no-store (response/redirect login-path :see-other))
+        passkeys     (:passkeys ceremony)
+        sign-in-with (str login-path "/passkey/sign-in")
+        challenge-at (str login-path "/passkey/challenge")
         render       (fn [request state]
-                       (view request (assoc state :action login-path :field field)))
+                       (view request (cond-> (assoc state :action login-path :field field)
+                                       passkeys (assoc :passkey {:action    sign-in-with
+                                                                 :challenge challenge-at
+                                                                 :rp-id     (:rp-id passkeys)}))))
+        ;; A challenge writes a row for anybody who asks, as a link does. Counted apart from
+        ;; the links, so that asking for one does not use up the other.
+        challenge    (fn [request mint]
+                       (let [{:keys [allowed? retry-after-ms]} (decide (str "passkey " (rate-limit/source-key (:remote-addr request))))]
+                         (if allowed?
+                           (challenge-response (mint))
+                           (cond-> (refused 429)
+                             retry-after-ms (response/header "Retry-After" (str (rate-limit/retry-after-seconds retry-after-ms)))))))
+        signed-in    (fn [request {:ab/keys [subject generation]} landing]
+                       (session/establish ceremony
+                                          (cond-> (response/redirect landing :see-other)
+                                            (seq keep-session) (assoc :session (select-keys (:session request) keep-session)))
+                                          subject generation))
         recent-ms    (or recent-ms default-recent-ms)
         attach-path  (get-in ceremony [:link :attach-path])
         remove-path  (some-> identifiers-path (str "/remove"))
@@ -384,14 +436,25 @@
                                  :login        reauth-path
                                  :skip         (or (next-of request) after-login)
                                  :field        field}
-                                (some-> (identifiers-flags (flag request)) (vector true) (->> (apply hash-map)))
+                                (when passkeys
+                                  {:passkeys (ceremony/passkeys-of ceremony subject)
+                                   :passkey  (when-not bootstrap?
+                                               {:action      (str identifiers-path "/passkeys/add")
+                                                :challenge   (str identifiers-path "/passkeys/challenge")
+                                                :remove      (str identifiers-path "/passkeys/remove")
+                                                :rp-id       (:rp-id passkeys)
+                                                :name        (:name passkeys)
+                                                :user-handle (ceremony/user-handle subject)})})
+                                (some-> ((cond-> identifiers-flags passkeys (merge passkeys-flags)) (flag request)) (hash-map true))
                                 extra)))]
     (cond->
     {:paths {:login login-path :logout logout-path :redeem (str redeem-path "/:token")}
 
      :form
      (fn [request]
-       (let [page (no-store (response/response (render request (state-of request))))]
+       (let [page (no-store (response/response (render request (cond-> (state-of request)
+                                                                            (and passkeys (= "passkey-failed" (flag request)))
+                                                                            (assoc :passkey-failed? true)))))]
          ;; Remembered in the session the sign-in continues in, so the redemption can
          ;; return there: an `:ab/` key, which `:keep-session` never carries past it.
          ;; A live session keeps it too: signing in again, for the recency the addresses
@@ -448,12 +511,11 @@
      :redeem
      (fn [request]
        (let [return-to (local-path (get-in request [:session :ab/return-to]))
-             {subject :ab/subject generation :ab/generation registered? :ab/registered? :as redeemed}
+             {registered? :ab/registered? :as redeemed}
              (some->> (token-of redeem-path (:uri request))
                       (ceremony/redeem-detail! ceremony))]
          (-> (if (some? redeemed)
-               (session/establish ceremony
-                                  (cond-> (response/redirect (cond
+               (signed-in request redeemed (cond
                                                                ;; The sign-in that made the account: ask for another
                                                                ;; way in, once, with a way past it (SPEC §18).
                                                                (and registered? identifiers-path
@@ -463,10 +525,7 @@
                                                                                             #(boolean (welcome? return-to))))))
                                                                (str identifiers-path "?ab=welcome"
                                                                     (some->> return-to codec/url-encode (str "&next=")))
-                                                               :else (or return-to after-login))
-                                                             :see-other)
-                                    (seq keep-session) (assoc :session (select-keys (:session request) keep-session)))
-                                  subject generation)
+                                                               :else (or return-to after-login)))
                spent)
              (response/header "Referrer-Policy" "no-referrer")
              no-store)))
@@ -550,6 +609,52 @@
                    (to-login))
                  (response/header "Referrer-Policy" "no-referrer")))))
 
+      passkeys
+      (-> (update :paths assoc
+                  :passkey-challenge challenge-at :passkey-sign-in sign-in-with
+                  :passkeys-challenge (str identifiers-path "/passkeys/challenge")
+                  :passkeys-add (str identifiers-path "/passkeys/add")
+                  :passkeys-remove (str identifiers-path "/passkeys/remove"))
+          (assoc
+           :passkey-challenge
+           (fn [request] (challenge request #(ceremony/issue-passkey-challenge! ceremony)))
+
+           :passkey-sign-in
+           ;; One answer for every failure: whether a passkey is known is nobody's business.
+           (fn [request]
+             (no-store
+              (if-some [redeemed (ceremony/redeem-passkey! ceremony (posted-passkey request))]
+                (signed-in request redeemed (or (local-path (get-in request [:session :ab/return-to])) after-login))
+                (response/redirect (str login-path "?ab=passkey-failed") :see-other))))
+
+           :passkeys-challenge
+           (fn [request]
+             (let [subject (subject-of request)]
+               ;; Read by the script and not by a person, so a refusal and not a redirect.
+               (if (and (ceremony/account? subject) (recent? request))
+                 (challenge request #(ceremony/issue-passkey-challenge! ceremony subject (get-in request [:session :ab/generation])))
+                 (refused 403))))
+
+           :passkeys-add
+           (fn [request]
+             (if-some [subject (subject-of request)]
+               (if-not (recent? request)
+                 (to-page nil)
+                 (to-page (if (ceremony/add-passkey! ceremony subject (get-in request [:session :ab/generation])
+                                                     (posted-passkey request) request)
+                            "passkey-added"
+                            "passkey-failed")))
+               (to-login)))
+
+           :passkeys-remove
+           (fn [request]
+             (if-some [subject (subject-of request)]
+               (if-not (recent? request)
+                 (to-page nil)
+                 (session/re-establish (to-page "passkeys-removed") (:session request)
+                                       (ceremony/remove-passkeys! ceremony subject request)))
+               (to-login)))))
+
       revoke-path
       (-> (assoc-in [:paths :revoke] revoke-path)
           (assoc :revoke
@@ -567,7 +672,7 @@
   `(into (auth/routes ceremony opts) my-routes)`. This is data — vectors and
   maps — and costs no dependency: reitit is the host's, not this module's."
   [ceremony opts]
-  (let [{:keys [paths form issue confirm redeem logout revoke identifiers add remove attach-confirm attach]}
+  (let [{:keys [paths form issue confirm redeem logout revoke identifiers add remove attach-confirm attach] :as hs}
         (handlers ceremony opts)]
     (cond-> [[(:login paths)  {:get {:handler form} :post {:handler issue}}]
              ;; The token is the path's last segment: web-base 0.9.0 and later log this route by
@@ -577,7 +682,10 @@
       revoke      (conj [(:revoke paths) {:post {:handler revoke}}])
       identifiers (into [[(:identifiers paths) {:get {:handler identifiers} :post {:handler add}}]
                          [(:remove paths) {:post {:handler remove}}]
-                         [(:attach paths) {:wb/log-path :template :get {:handler attach-confirm} :post {:handler attach}}]]))))
+                         [(:attach paths) {:wb/log-path :template :get {:handler attach-confirm} :post {:handler attach}}]])
+      (:passkey-sign-in hs)
+      (into (for [k [:passkey-challenge :passkey-sign-in :passkeys-challenge :passkeys-add :passkeys-remove]]
+              [(paths k) {:post {:handler (hs k)}}])))))
 
 (defn unauthorized
   "The `401` SPEC §14 asks this module for. web-base declines to emit one

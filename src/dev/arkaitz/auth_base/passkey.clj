@@ -41,7 +41,12 @@
     (when-some [bs (try (.decode (Base64/getUrlDecoder) ^String s) (catch IllegalArgumentException _ nil))]
       (when (= s (encode bs)) bs))))
 
-(defn- sha-256 ^bytes [^bytes bs] (.digest (MessageDigest/getInstance "SHA-256") bs))
+(defn credential-id?
+  "Whether `s` could be a credential id, before a store is asked for it."
+  [s]
+  (some? (decode s (:credential-id max-chars))))
+
+(defn sha-256 ^bytes [^bytes bs] (.digest (MessageDigest/getInstance "SHA-256") bs))
 
 ;; --- client data ---------------------------------------------------------------------
 
@@ -118,7 +123,7 @@
   checked in time proportional to it, and whoever registers a key chooses it."
   ^PublicKey [algorithm ^bytes bs]
   (try
-    (case algorithm
+    (condp = algorithm
       -7   (when (Arrays/equals ^bytes p-256-prefix (Arrays/copyOf bs 27))
              (.generatePublic (KeyFactory/getInstance "EC") (X509EncodedKeySpec. bs)))
       -257 (let [^RSAPublicKey k (.generatePublic (KeyFactory/getInstance "RSA") (X509EncodedKeySpec. bs))]

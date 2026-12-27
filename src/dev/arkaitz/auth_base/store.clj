@@ -105,6 +105,43 @@
     "Removes every attach link issued for `subject`, and answers how many — revocation
     ends them as it ends sign-in links."))
 
+(defprotocol Passkeys
+  "Passkeys and the challenges they sign (since 0.22.0, SPEC §19). Required only with
+  `:passkeys` in the ceremony. A passkey is the map `passkey/register` answers with
+  `:ab/created-at`, epoch milliseconds, added; the store hands it back with
+  `:ab/subject`. A credential id belongs to one passkey at most, whoever holds it."
+  (put-passkey-challenge! [store challenge subject generation expires-at]
+    "Records a challenge until `expires-at`: for `subject` at `generation` to add a
+    passkey with, or, both nil, for whoever signs in. Refuses a non-numeric `expires-at`
+    before writing. Never visible to `take-challenge!`.")
+
+  (take-passkey-challenge! [store challenge subject generation]
+    "Removes and returns `{:ab/expires-at ms}` when `challenge` was recorded for exactly
+    this `subject` and `generation`, or for whoever signs in when both are nil; otherwise
+    nil, and it stays. Single use under any interleaving.")
+
+  (add-passkey! [store subject generation passkey]
+    "Records `passkey` for `subject` and answers true, or false when its credential id is
+    taken, by anybody, or `subject` is no longer at `generation`. Both are decided by the
+    write and never by a read that came before: a passkey outlives a revocation, so one
+    added by a session that has just been revoked would be a way back in.")
+
+  (passkey-by-id [store credential-id]
+    "The passkey of that credential id, or nil.")
+
+  (passkeys-of [store subject]
+    "The passkeys of `subject`, oldest first.")
+
+  (use-passkey! [store subject credential-id sign-count backed-up?]
+    "Records what a sign-in reported and answers whether `subject` still held that
+    passkey: a removal that came first has the last word.")
+
+  (remove-passkeys! [store subject]
+    "Removes every passkey of `subject` and moves their generation on, both or neither, and
+    answers `{:ab/removed n :ab/generation g}`. One act, because between two of them a
+    session of before could add a passkey, or one of these open a session, that outlives
+    both."))
+
 (defn- prune
   "Challenges already expired at `now`, dropped. Without this the map only ever
   grows: nothing else removes a challenge that was issued and never redeemed,
@@ -208,7 +245,51 @@
   (drop-attach-challenges! [_ subject]
     (let [[before after] (swap-vals! state update :attach-challenges
                                      (fn [challenges] (into {} (remove #(= subject (:ab/subject (val %)))) challenges)))]
-      (- (count (:attach-challenges before)) (count (:attach-challenges after))))))
+      (- (count (:attach-challenges before)) (count (:attach-challenges after)))))
+
+  Passkeys
+  (put-passkey-challenge! [this challenge subject generation expires-at]
+    (when-not (number? expires-at)
+      (throw (ex-info "auth-base store: expires-at must be a number of epoch milliseconds"
+                      {:expires-at expires-at :token-present? (some? challenge)})))
+    (swap! state update :passkey-challenges
+           (fn [challenges]
+             (assoc (prune challenges (clock)) challenge {:ab/for [subject generation] :ab/expires-at expires-at})))
+    this)
+
+  (take-passkey-challenge! [_ challenge subject generation]
+    (let [mine       (fn [st] (let [row (get-in st [:passkey-challenges challenge])]
+                                (when (= [subject generation] (:ab/for row)) row)))
+          [before _] (swap-vals! state (fn [st] (cond-> st (mine st) (update :passkey-challenges dissoc challenge))))]
+      (some-> (mine before) (select-keys [:ab/expires-at]))))
+
+  (add-passkey! [_ subject generation passkey]
+    (let [id   (:ab/credential-id passkey)
+          [before after] (swap-vals! state (fn [{:keys [generations passkeys] :as st}]
+                                             (cond-> st
+                                               (and (= generation (get generations subject 0)) (not (contains? passkeys id)))
+                                               (assoc-in [:passkeys id] (assoc passkey :ab/subject subject)))))]
+      (not= (count (:passkeys before)) (count (:passkeys after)))))
+
+  (passkey-by-id [_ credential-id]
+    (get-in @state [:passkeys credential-id]))
+
+  (passkeys-of [_ subject]
+    (sort-by (juxt :ab/created-at :ab/credential-id) (filter #(= subject (:ab/subject %)) (vals (:passkeys @state)))))
+
+  (use-passkey! [_ subject credential-id sign-count backed-up?]
+    (let [held?      (fn [st] (= subject (get-in st [:passkeys credential-id :ab/subject] ::none)))
+          [before _] (swap-vals! state (fn [st] (cond-> st
+                                                  (held? st) (update-in [:passkeys credential-id] assoc
+                                                                        :ab/sign-count sign-count :ab/backed-up? backed-up?))))]
+      (held? before)))
+
+  (remove-passkeys! [_ subject]
+    (let [[before after] (swap-vals! state #(-> %
+                                                (update :passkeys (fn [held] (into {} (remove (comp #{subject} :ab/subject val)) held)))
+                                                (update-in [:generations subject] (fnil inc 0))))]
+      {:ab/removed    (- (count (:passkeys before)) (count (:passkeys after)))
+       :ab/generation (get-in after [:generations subject])})))
 
 (defn in-memory
   "The implementation that ships with the library, so the harness runs with no
@@ -222,5 +303,7 @@
                            :attach-challenges {}
                            :subjects          (or subjects {})
                            :attached          #{}
+                           :passkeys          {}
+                           :passkey-challenges {}
                            :generations       {}})
                     (or clock #(System/currentTimeMillis)))))

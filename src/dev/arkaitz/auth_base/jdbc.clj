@@ -12,8 +12,8 @@
   **It opens nothing.** It takes the `javax.sql.DataSource` the host already has — from
   db-base, `(:datasource db)` — and never a connection map, a URL or a handle of
   another library's. So the library is still not a database: it is three tables'
-  worth of statements over a pool somebody else opened — four, with the shared rate
-  limit's (since 0.12.0), which a host that keeps the in-process limit never reads.
+  worth of statements over a pool somebody else opened, and those of what the host turns
+  on: the shared rate limit, attach links, passkeys.
 
   **It runs no migration either, and ships them.** Its tables are migration files under
   the classpath prefix `dev/arkaitz/auth_base/migrations`, which db-base runs under a
@@ -31,6 +31,7 @@
   are the host's, set where the pool is opened."
   (:require [clojure.string :as str]
             [dev.arkaitz.auth-base.ceremony :as ceremony]
+            [dev.arkaitz.auth-base.passkey :as passkey]
             [dev.arkaitz.auth-base.store :as store]
             [dev.arkaitz.auth-base.token :as token]
             [next.jdbc :as jdbc]
@@ -44,7 +45,7 @@
   "The three tables, the index a revocation reads them by, the shared rate limit's
   table with the index its reclaim reads it by, and the second identifier's (SPEC §18):
   every identifier with the index by subject and the backfill of the primaries, and the
-  attach links with theirs — as one statement each —
+  attach links with theirs; and the passkeys' two (SPEC §19) — as one statement each —
   the statements of the migration files this library ships, in their order, which a test
   holds them to. Names are fixed: the host's tables refer to `account(subject)` by
   foreign key."
@@ -58,7 +59,10 @@
    "CREATE INDEX account_identifier_subject ON account_identifier (subject)"
    "INSERT INTO account_identifier (identifier, subject, created_at) SELECT identifier, subject, created_at FROM account"
    "CREATE TABLE identifier_challenge (token VARCHAR(43) NOT NULL PRIMARY KEY, subject VARCHAR(36) NOT NULL, generation BIGINT NOT NULL, identifier VARCHAR(320) NOT NULL, expires_at BIGINT NOT NULL)"
-   "CREATE INDEX identifier_challenge_subject ON identifier_challenge (subject)"])
+   "CREATE INDEX identifier_challenge_subject ON identifier_challenge (subject)"
+   "CREATE TABLE passkey (credential_key VARCHAR(43) NOT NULL PRIMARY KEY, credential_id VARCHAR(1364) NOT NULL, subject VARCHAR(36) NOT NULL, public_key VARCHAR(1024) NOT NULL, algorithm INTEGER NOT NULL, sign_count BIGINT NOT NULL, backup_eligible SMALLINT NOT NULL, backed_up SMALLINT NOT NULL, created_at BIGINT NOT NULL)"
+   "CREATE INDEX passkey_subject ON passkey (subject)"
+   "CREATE TABLE passkey_challenge (challenge VARCHAR(43) NOT NULL PRIMARY KEY, subject VARCHAR(36), generation BIGINT, expires_at BIGINT NOT NULL)"])
 
 (def ^:private as-maps {:builder-fn rs/as-unqualified-lower-maps})
 
@@ -77,6 +81,21 @@
                     {:datasource-type (some-> ds class .getName) :config-key [:datasource]})))
   ds)
 
+(defn- check-tables!
+  "`ds`, refused unless every `[table select]` of `tables` can be read. `caller` names the
+  function in the message."
+  [ds caller tables]
+  (let [ds (datasource! ds)]
+    (doseq [[table sql] tables]
+      (try (jdbc/execute! ds [sql])
+           (catch SQLException e
+             (throw (ex-info (str "auth-base jdbc: " caller " could not read table " table " as this version does —"
+                                  " the table or one of its columns is missing; copy auth-jdbc/ddl whole, one"
+                                  " statement per migration or separated by --;;")
+                             {:table table :config-key [:datasource]}
+                             e)))))
+    ds))
+
 (defn check!
   "Selects every column this namespace uses from each of its tables, asking for
   no rows, and returns `ds`. For the host's boot: a copied migration that lost or
@@ -84,22 +103,24 @@
   table and saying what to do, with the engine's refusal — which names the column — as
   its cause. **Names only**: a copy that dropped a key or the uniqueness of
   `identifier` passes, and those are what make registration and revocation exact —
-  copy `ddl` whole."
+  copy `ddl` whole. The passkeys' tables are `check-passkeys!`'s: a host that does not
+  use them may lack them."
   [ds]
-  (let [ds (datasource! ds)]
-    (doseq [[table sql] [["account" "SELECT subject, identifier, created_at FROM account WHERE 1 = 0"]
-                         ["account_generation" "SELECT subject, generation FROM account_generation WHERE 1 = 0"]
-                         ["login_challenge" "SELECT token, identifier, expires_at FROM login_challenge WHERE 1 = 0"]
-                         ["account_identifier" "SELECT identifier, subject, created_at FROM account_identifier WHERE 1 = 0"]
-                         ["identifier_challenge" "SELECT token, subject, generation, identifier, expires_at FROM identifier_challenge WHERE 1 = 0"]]]
-      (try (jdbc/execute! ds [sql])
-           (catch SQLException e
-             (throw (ex-info (str "auth-base jdbc: check! could not read table " table " as this version does —"
-                                  " the table or one of its columns is missing; copy auth-jdbc/ddl whole, one"
-                                  " statement per migration or separated by --;;")
-                             {:table table :config-key [:datasource]}
-                             e)))))
-    ds))
+  (check-tables! ds "check!"
+                 [["account" "SELECT subject, identifier, created_at FROM account WHERE 1 = 0"]
+                  ["account_generation" "SELECT subject, generation FROM account_generation WHERE 1 = 0"]
+                  ["login_challenge" "SELECT token, identifier, expires_at FROM login_challenge WHERE 1 = 0"]
+                  ["account_identifier" "SELECT identifier, subject, created_at FROM account_identifier WHERE 1 = 0"]
+                  ["identifier_challenge" "SELECT token, subject, generation, identifier, expires_at FROM identifier_challenge WHERE 1 = 0"]]))
+
+(defn check-passkeys!
+  "`check!` for the two tables passkeys need (since 0.22.0): for the boot of a host whose
+  ceremony has `:passkeys`."
+  [ds]
+  (check-tables! ds "check-passkeys!"
+                 [["passkey" (str "SELECT credential_key, credential_id, subject, public_key, algorithm, sign_count,"
+                                  " backup_eligible, backed_up, created_at FROM passkey WHERE 1 = 0")]
+                  ["passkey_challenge" "SELECT challenge, subject, generation, expires_at FROM passkey_challenge WHERE 1 = 0"]]))
 
 (defn check-identifiers!
   "Refuses a boot whose stored identifiers are not all in `ceremony`'s normal form, and
@@ -237,6 +258,15 @@
                               (subject-key subject)))
             0)))
 
+(defn- generation-row!
+  "Gives a subject never revoked the row that says so, at 0, for a statement that needs one
+  to hold on to."
+  [ds subject]
+  (let [row? #(some? (one ds "SELECT generation FROM account_generation WHERE subject = ?" subject))]
+    (when-not (row?)
+      (try (one ds "INSERT INTO account_generation (subject, generation) VALUES (?, 0)" subject)
+           (catch SQLException e (when-not (row?) (throw e)))))))
+
 (def ^:private bump-attempts
   "A bound on compare-and-set retries, so a generation contended without end is an
   error and never a thread spinning for ever."
@@ -273,14 +303,37 @@
 ;; --- the store --------------------------------------------------------------------
 
 (defn- attachable
-  "A subject an address can be attached to: an account's, the text `register!` minted.
-  A bootstrap identity has no account to attach to (SPEC §12, §18), and anything else
+  "A subject an address or a passkey can be attached to: an account's, the text `register!`
+  minted. A bootstrap identity has no account to attach to (SPEC §12, §18), and anything else
   no statement here can find; both are refused by their class, never their value."
   [subject]
   (when-not (string? subject)
-    (throw (ex-info "auth-base jdbc: only an account's subject can have identifiers attached"
+    (throw (ex-info "auth-base jdbc: only an account's subject can have identifiers or passkeys attached"
                     {:subject-type (some-> subject class .getName)})))
   subject)
+
+(defn- credential-key
+  "What the table of passkeys is keyed by: the id's SHA-256, since the id itself can be
+  longer than an index may hold."
+  [^String credential-id]
+  (passkey/encode (passkey/sha-256 (.getBytes credential-id StandardCharsets/US_ASCII))))
+
+(def ^:private passkey-columns
+  "credential_id, subject, public_key, algorithm, sign_count, backup_eligible, backed_up, created_at")
+
+(defn- ->passkey [{:keys [credential_id subject public_key algorithm sign_count backup_eligible backed_up created_at]}]
+  {:ab/credential-id    credential_id
+   :ab/subject          subject
+   :ab/public-key       public_key
+   :ab/algorithm        (long algorithm)
+   :ab/sign-count       sign_count
+   :ab/backup-eligible? (= 1 (long backup_eligible))
+   :ab/backed-up?       (= 1 (long backed_up))
+   :ab/created-at       created_at})
+
+(defn- held-passkey [ds credential-id]
+  (some-> (one ds (str "SELECT " passkey-columns " FROM passkey WHERE credential_key = ?") (credential-key credential-id))
+          ->passkey))
 
 (defrecord JdbcStore [ds]
   store/Store
@@ -378,11 +431,74 @@
   (drop-attach-challenges! [_ subject]
     (if (string? subject)
       (changed (one ds "DELETE FROM identifier_challenge WHERE subject = ?" subject))
-      0)))
+      0))
+
+  store/Passkeys
+  (put-passkey-challenge! [this challenge subject generation expires-at]
+    (when-not (number? expires-at)
+      (throw (ex-info "auth-base jdbc: a challenge's expiry must be a number of epoch milliseconds"
+                      {:expires-at expires-at :token-present? (some? challenge)})))
+    (one ds "INSERT INTO passkey_challenge (challenge, subject, generation, expires_at) VALUES (?, ?, ?, ?)"
+         challenge (some-> subject attachable) generation expires-at)
+    this)
+
+  ;; As take-attach-challenge!: the read fetches, the DELETE decides.
+  (take-passkey-challenge! [_ challenge subject generation]
+    (when-let [row (one ds "SELECT expires_at FROM passkey_challenge WHERE challenge = ?" challenge)]
+      (when (= 1 (changed (if (= [nil nil] [subject generation])
+                            (one ds "DELETE FROM passkey_challenge WHERE challenge = ? AND subject IS NULL AND generation IS NULL"
+                                 challenge)
+                            (one ds "DELETE FROM passkey_challenge WHERE challenge = ? AND subject = ? AND generation = ?"
+                                 challenge subject generation))))
+        {:ab/expires-at (:expires_at row)})))
+
+  (add-passkey! [_ subject generation passkey]
+    (let [subject (attachable subject)
+          {:ab/keys [credential-id public-key algorithm sign-count backup-eligible? backed-up? created-at]} passkey]
+      (generation-row! ds subject)
+      (try
+        (jdbc/with-transaction [tx ds]
+          ;; Changes nothing and holds the row: a revocation or a removal that has not moved
+          ;; it yet waits for this passkey to be written, and so the removal sees it.
+          (if (= 1 (changed (one tx "UPDATE account_generation SET generation = generation WHERE subject = ? AND generation = ?"
+                                 subject generation)))
+            (do (one tx (str "INSERT INTO passkey (credential_key, " passkey-columns ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                     (credential-key credential-id) credential-id subject public-key algorithm sign-count
+                     (if backup-eligible? 1 0) (if backed-up? 1 0) created-at)
+                true)
+            false))
+        ;; The key refused an id that is taken. Read outside the transaction, which
+        ;; PostgreSQL has aborted by then.
+        (catch SQLException e
+          (when-not (held-passkey ds credential-id) (throw e))
+          false))))
+
+  (passkey-by-id [_ credential-id]
+    (held-passkey ds credential-id))
+
+  (passkeys-of [_ subject]
+    (mapv ->passkey (jdbc/execute! ds [(str "SELECT " passkey-columns " FROM passkey WHERE subject = ?"
+                                            " ORDER BY created_at, credential_id") subject]
+                                   as-maps)))
+
+  (use-passkey! [_ subject credential-id sign-count backed-up?]
+    (= 1 (changed (one ds "UPDATE passkey SET sign_count = ?, backed_up = ? WHERE credential_key = ? AND subject = ?"
+                       sign-count (if backed-up? 1 0) (credential-key credential-id) subject))))
+
+  (remove-passkeys! [_ subject]
+    (let [subject (attachable subject)]
+      (generation-row! ds subject)
+      (jdbc/with-transaction [tx ds]
+        ;; The generation first: it holds the row a passkey being added holds too.
+        (one tx "UPDATE account_generation SET generation = generation + 1 WHERE subject = ?" subject)
+        {:ab/removed    (changed (one tx "DELETE FROM passkey WHERE subject = ?" subject))
+         :ab/generation (long (:generation (one tx "SELECT generation FROM account_generation WHERE subject = ?" subject)))}))))
 
 (defn store
-  "auth-base's `Store` over `ds`, a `javax.sql.DataSource` whose database has the three
-  tables of `ddl`. The ceremony takes it as `:store`."
+  "auth-base's `Store` over `ds`, a `javax.sql.DataSource` whose database has the
+  tables of `ddl`. The ceremony takes it as `:store`. Its updates are judged by the rows they
+  match, as JDBC counts them: under MySQL's `useAffectedRows=true`, which counts the changed
+  ones, no passkey could be added."
   [ds]
   (->JdbcStore (datasource! ds)))
 
@@ -396,6 +512,20 @@
   (:token (one (datasource! ds)
                "SELECT token FROM login_challenge WHERE identifier = ? ORDER BY expires_at DESC, token DESC"
                identifier)))
+
+(defn- reclaim-passkey-challenges!
+  "The expired passkey challenges removed, or 0 when their table cannot be read, since a
+  host that does not use passkeys may lack it."
+  [ds now]
+  (try
+    (changed (one ds "DELETE FROM passkey_challenge WHERE expires_at <= ?" now))
+    (catch SQLException e
+      ;; A table that can be read was refused for another reason. A database that is not
+      ;; there at all refuses the caller's next statement, and says so.
+      (when (try (one ds "SELECT challenge FROM passkey_challenge WHERE 1 = 0") true
+                 (catch SQLException _ false))
+        (throw e))
+      0)))
 
 (defn reclaim-expired!
   "Deletes challenges whose expiry is at or before `now`, and returns how many. The
@@ -413,7 +543,8 @@
     (when-not (integer? now)
       (throw (ex-info "auth-base jdbc: reclaim-expired! takes now as an integer of epoch milliseconds"
                       {:now now})))
-    (+ (changed (one ds "DELETE FROM login_challenge WHERE expires_at <= ?" now))
+    (+ (reclaim-passkey-challenges! ds now)
+       (changed (one ds "DELETE FROM login_challenge WHERE expires_at <= ?" now))
        (changed (one ds "DELETE FROM identifier_challenge WHERE expires_at <= ?" now)))))
 
 ;; --- a rate limit every instance shares ---------------------------------------------

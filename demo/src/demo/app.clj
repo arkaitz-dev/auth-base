@@ -21,10 +21,12 @@
   host passes in, never as a file the module goes looking for."
   ["root@example.test"])
 
-(defn ceremony [{:keys [base-url deliver!]}]
+(defn ceremony [{:keys [base-url deliver! notify!]}]
   (auth/ceremony {:store     (auth/in-memory-store {:subjects accounts})
                   :deliver!  deliver!
-                  :link      {:base-url base-url :redeem-path "/entrar"}
+                  :notify!   notify!
+                  :passkeys  {:name "auth-base · demo"}
+                  :link      {:base-url base-url :redeem-path "/entrar" :attach-path "/sumar"}
                   :ttl-ms    (* 15 60 1000)
                   :bootstrap administrators}))
 

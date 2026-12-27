@@ -49,17 +49,32 @@
             [{:attach-confirm? true :action "/sumar/T" :account "a@x.test"}
              {:attach-elsewhere? true :login "/login"}])))
 
-(def ^:private addresses #{"a@x.test" "b@x.test" "https://x.test/link"})
+(def ^:private passkey-pages
+  "The pages passkeys change (SPEC §19): the sign-in form with the button and after one
+  that signed nobody in, and the addresses page with and without passkeys, recent or not."
+  (let [passkey   {:action "/a" :challenge "/c" :remove "/r" :rp-id "x.test" :name "Shop" :user-handle "H"}
+        addresses (first identifiers-states)]
+    (concat (for [state [{} {:passkey-failed? true}]]
+              (assoc state :action "/login" :field "identifier" :passkey passkey))
+            (for [flag [nil :passkey-added? :passkeys-removed? :passkey-failed?]
+                  recent? [true false]
+                  held [[] [{:ab/credential-id "ID" :ab/created-at 86400000}]]]
+              (cond-> (assoc addresses :recent? recent? :passkey passkey :passkeys held) flag (assoc flag true))))))
+
+(def ^:private addresses #{"a@x.test" "b@x.test" "https://x.test/link" "1970-01-02" "3"})
 
 (deftest every-word-of-every-standard-page-comes-from-the-dictionary
   (let [pages (concat (map #(web/view anonymous %) (abt/view-states))
                       (map #(web/view signed-in %) identifiers-states)
+                      (map #(web/view signed-in %) passkey-pages)
                       [(web/identity signed-in {:revoke-path "/everywhere" :identifiers-path "/addresses"})
                        (web/identity anonymous)])
         mails (into [(web/sign-in-mail anonymous "https://x.test/link")]
                     (map #(web/mail anonymous %) [{:ab/kind :attach-link :ab/link "https://x.test/link"}
                                                   {:ab/kind :attached :ab/identifier "b@x.test"}
-                                                  {:ab/kind :detached :ab/identifier "b@x.test"}]))
+                                                  {:ab/kind :detached :ab/identifier "b@x.test" :ab/passkeys 3}
+                                                  {:ab/kind :passkey-added :ab/passkeys 3}
+                                                  {:ab/kind :passkeys-removed}]))
         words (remove addresses
                       (concat (mapcat text-of pages)
                               (mapcat #(str/split (:subject %) #"\s+") mails)
@@ -108,12 +123,15 @@
 
 (deftest every-class-the-pages-emit-is-styled--and-every-styled-class-is-emitted
   (let [emitted (apply set/union (map classes-in (concat (map #(web/view anonymous %) (abt/view-states))
-                                                         [(web/identity signed-in {:revoke-path "/r"})
+                                                         (map #(web/view signed-in %) identifiers-states)
+                                                         (map #(web/view signed-in %) passkey-pages)
+                                                         [(web/identity signed-in {:revoke-path "/r" :identifiers-path "/addresses"})
                                                           (web/identity anonymous)])))
         styled  (set (map second (re-seq #"\.(ab(?:-[a-z-]+)?)\b" stylesheet)))]
     (is (contains? emitted "ab-notice-error") "witness: the scan reads classes out of the markup")
-    (is (= #{} (set/difference emitted styled #{"ab-state-form" "ab-state-confirm" "ab-state-sent" "ab-state-spent" "ab-state-limited"}))
-        "every class a page carries is styled, but the state names, which are hooks for a host")
+    (is (= #{} (set/difference (set (remove #(str/starts-with? % "ab-state-") emitted)) styled
+                                 #{"ab-identifiers" "ab-identifier" "ab-account" "ab-reauth" "ab-skip" "ab-addresses"}))
+        "every class a page carries is styled, but the state names and these, which are hooks for a host")
     (is (= #{} (set/difference styled emitted)) "and nothing is styled that no page carries")))
 
 (deftest the-stylesheet-spells-no-colour--only-tokens-that-default-to-web-bases

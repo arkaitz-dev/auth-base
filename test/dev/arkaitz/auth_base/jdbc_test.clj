@@ -621,7 +621,7 @@
    (fn [engine ds]
      (let [counts #(mapv (partial count-of ds) ["account" "account_generation" "login_challenge" "login_attempt"])
            before (counts)
-           calls  [["store" aj/store []] ["check!" aj/check! []] ["subject-for" aj/subject-for [ada]]
+           calls  [["store" aj/store []] ["check!" aj/check! []] ["check-passkeys!" aj/check-passkeys! []] ["subject-for" aj/subject-for [ada]]
                    ["identifier-for" aj/identifier-for ["s"]] ["register!" aj/register! [ada]]
                    ["generation" aj/generation ["s"]] ["bump-generation!" aj/bump-generation! ["s"]]
                    ["reclaim-expired!" aj/reclaim-expired! [0]]
@@ -677,7 +677,8 @@
   ["001-accounts.up.sql" "002-generations.up.sql" "003-challenges.up.sql" "004-challenge-identifier.up.sql"
    "005-login-attempts.up.sql" "006-login-attempt-expiry.up.sql"
    "007-account-identifiers.up.sql" "008-account-identifier-subject.up.sql" "009-account-identifier-backfill.up.sql"
-   "010-identifier-challenges.up.sql" "011-identifier-challenge-subject.up.sql"])
+   "010-identifier-challenges.up.sql" "011-identifier-challenge-subject.up.sql"
+   "012-passkeys.up.sql" "013-passkey-subject.up.sql" "014-passkey-challenges.up.sql"])
 
 (defn- statement-of
   "The one statement a migration file holds: its lines less the `--` comments, joined."
@@ -694,12 +695,13 @@
   (let [dir   (io/file (io/resource "dev/arkaitz/auth_base/migrations"))
         found (sort (map #(.getName ^java.io.File %) (.listFiles dir)))]
     (is (= migration-files found)
-        "the prefix holds exactly the eleven, numbered in the order they must run — a new one is a new number")
+        "the prefix holds exactly the fourteen, numbered in the order they must run — a new one is a new number")
     (is (= aj/ddl (mapv statement-of migration-files))
         "each file holds the ddl statement of its position, and nothing else, so the two cannot drift"))
   (on-engines (mapv statement-of migration-files)
               (fn [engine ds]
                 (is (identical? ds (aj/check! ds)) (str engine ": the files, run in order, pass check!"))
+                (is (identical? ds (aj/check-passkeys! ds)) (str engine ": and check-passkeys!"))
                 (is (= 1 (count (filter #(= "LOGIN_CHALLENGE_IDENTIFIER" (str/upper-case (str (first %))))
                                         (raw ds (if (= engine "H2")
                                                   "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'LOGIN_CHALLENGE_IDENTIFIER'"
@@ -1152,3 +1154,247 @@
          (is (= [[:ok {:ab/identifier bob :ab/expires-at 9999}] [:ok nil]] [fast slow])
              (str engine ": the first DELETE has it; the other, which also read it, does not"))
          (is (= 0 (count-of ds "identifier_challenge")) (str engine ": and it is gone")))))))
+
+;; --- passkeys (SPEC §19) --------------------------------------------------------------------
+
+(def ^:private a-row
+  "Every value unlike its neighbours, so a column read as another shows."
+  {:ab/credential-id "Y3JlZC0x" :ab/public-key "a2V5" :ab/algorithm -257 :ab/sign-count 4294967295
+   :ab/backup-eligible? true :ab/backed-up? false :ab/created-at 1700000000001})
+
+(defn- on-stores
+  "Calls `(f label store ada-subject bob-subject)` on the in-memory store and on both engines."
+  [f]
+  (f "in memory" (store/in-memory {:subjects {ada "s-ada" bob "s-bob"} :clock (constantly 0)}) "s-ada" "s-bob")
+  (on-engines (fn [engine ds] (f engine (aj/store ds) (aj/register! ds ada) (aj/register! ds bob)))))
+
+(deftest a-passkey-is-kept-whole-found-by-its-id-listed-by-its-subject-and-removed-with-that-subjects-others
+  (on-stores
+   (fn [label st s t]
+     (let [older  (assoc a-row :ab/credential-id "b2xkZXI" :ab/created-at 1700000000000 :ab/algorithm -7
+                         :ab/backup-eligible? false :ab/backed-up? true)
+           widest (assoc a-row :ab/credential-id (apply str (repeat 1364 "Q")) :ab/public-key (apply str (repeat 1024 "Q")))
+           of     (fn [subject & rows] (mapv #(assoc % :ab/subject subject) rows))]
+       (is (= [nil []] [(store/passkey-by-id st "Y3JlZC0x") (vec (store/passkeys-of st s))]) (str label ": none yet"))
+       (is (= [true true true] [(store/add-passkey! st s 0 a-row) (store/add-passkey! st s 0 older) (store/add-passkey! st t 0 widest)])
+           (str label ": three are added"))
+       (is (= (of s a-row) [(store/passkey-by-id st "Y3JlZC0x")]) (str label ": found by its id, every value as it was given"))
+       (is (= (of t widest) [(store/passkey-by-id st (:ab/credential-id widest))]) (str label ": the longest id and key there may be"))
+       (is (= (of s older a-row) (vec (store/passkeys-of st s))) (str label ": a subject's, oldest first, and nobody else's"))
+       (is (= [{:ab/removed 2 :ab/generation 1} {:ab/removed 0 :ab/generation 2}] [(store/remove-passkeys! st s) (store/remove-passkeys! st s)])
+           (str label ": the two are removed, once, and the generation moves on each time"))
+       (is (= [2 0] [(store/generation st s) (store/generation st t)]) (str label ": hers and nobody else's"))
+       (is (= [nil [] 1] [(store/passkey-by-id st "Y3JlZC0x") (vec (store/passkeys-of st s)) (count (store/passkeys-of st t))])
+           (str label ": they are gone, and the other subject's is not"))))))
+
+(deftest a-credential-id-that-is-taken-is-refused--whoever-asks--and-the-first-row-stays-as-it-was
+  (on-stores
+   (fn [label st s t]
+     (store/add-passkey! st s 0 a-row)
+     (let [theirs (assoc a-row :ab/public-key "b3RoZXI")]
+       (is (= [false false] [(store/add-passkey! st t 0 theirs) (store/add-passkey! st s 0 theirs)])
+           (str label ": by another subject, and by the same one"))
+       (is (= [(assoc a-row :ab/subject s)] [(store/passkey-by-id st "Y3JlZC0x")]) (str label ": the key is still the first one's"))
+       (is (= [] (vec (store/passkeys-of st t))) (str label ": and nothing was written for the other"))))))
+
+(deftest a-passkey-is-added-only-at-the-subjects-generation
+  ;; A subject never revoked has no row to compare with, and one revoked has.
+  (on-stores
+   (fn [label st s t]
+     (store/bump-generation! st t) (store/bump-generation! st t)
+     (is (false? (store/add-passkey! st s 1 a-row)) (str label ": never revoked, asked for at 1"))
+     (store/bump-generation! st s)
+     (is (false? (store/add-passkey! st s 0 a-row)) (str label ": revoked since"))
+     (is (nil? (store/passkey-by-id st "Y3JlZC0x")) (str label ": and neither wrote anything"))
+     (is (true? (store/add-passkey! st s 1 a-row)) (str label ": control — at its generation it goes in")))))
+
+(deftest a-use-is-recorded-only-while-that-subject-holds-the-passkey
+  (on-stores
+   (fn [label st s t]
+     (store/add-passkey! st s 0 a-row)
+     (store/add-passkey! st s 0 (assoc a-row :ab/credential-id "b3Ry"))
+     (is (false? (store/use-passkey! st t "Y3JlZC0x" 1 true)) (str label ": not another subject's"))
+     (is (= a-row (dissoc (store/passkey-by-id st "Y3JlZC0x") :ab/subject)) (str label ": which changed nothing"))
+     (is (true? (store/use-passkey! st s "Y3JlZC0x" 4294967294 true)) (str label ": its holder's"))
+     (is (= [(assoc a-row :ab/subject s :ab/sign-count 4294967294 :ab/backed-up? true) (:ab/sign-count a-row)]
+            [(store/passkey-by-id st "Y3JlZC0x") (:ab/sign-count (store/passkey-by-id st "b3Ry"))])
+         (str label ": the count and the backup are written, there and nowhere else"))
+     (store/remove-passkeys! st s)
+     (is (false? (store/use-passkey! st s "Y3JlZC0x" 5 true)) (str label ": and not once it is removed"))
+     (is (nil? (store/passkey-by-id st "Y3JlZC0x")) (str label ": which does not bring it back")))))
+
+(deftest a-passkey-challenge-is-taken-once-and-only-as-it-was-recorded
+  (on-stores
+   (fn [label st s t]
+     (is (identical? st (store/put-passkey-challenge! st "ADD" s 3 99)) (str label ": put answers the store"))
+     (let [minted (token/mint) at (System/currentTimeMillis)]
+       (store/put-passkey-challenge! st minted nil nil at)
+       (is (= {:ab/expires-at at} (store/take-passkey-challenge! st minted nil nil)) (str label ": one of the length and the instant there will be")))
+     (store/put-passkey-challenge! st "IN" nil nil 98)
+     (doseq [[what c subject g] [["another subject's" "ADD" t 3] ["at another generation" "ADD" s 4] ["by whoever signs in" "ADD" nil nil]
+                                 ["a sign-in's, to add one" "IN" s 3] ["a sign-in's, at a generation" "IN" nil 3] ["one never recorded" "NO" s 3]]]
+       (is (nil? (store/take-passkey-challenge! st c subject g)) (str label ": not taken: " what)))
+     (is (= [nil nil] [(store/take-challenge! st "ADD") (store/take-attach-challenge! st "ADD" s 3)])
+         (str label ": nor as a link of either kind"))
+     (is (= [{:ab/expires-at 99} {:ab/expires-at 98}] [(store/take-passkey-challenge! st "ADD" s 3) (store/take-passkey-challenge! st "IN" nil nil)])
+         (str label ": each is still there for whom it was recorded"))
+     (is (= [nil nil] [(store/take-passkey-challenge! st "ADD" s 3) (store/take-passkey-challenge! st "IN" nil nil)])
+         (str label ": and only once"))
+     (store/put-passkey-challenge! st "HALF" nil 3 97)
+     (is (nil? (store/take-passkey-challenge! st "HALF" nil nil)) (str label ": a generation with nobody is not a sign-in's"))
+     (doseq [bad [nil "99"]]
+       (is (= {:expires-at bad :token-present? true} (ex-data (refusal #(store/put-passkey-challenge! st "BAD" nil nil bad))))
+           (str label ": an expiry that is " (pr-str bad) " is refused without the challenge")))
+     (is (nil? (store/take-passkey-challenge! st "BAD" nil nil)) (str label ": and nothing was written")))))
+
+(deftest a-passkey-challenge-goes-to-exactly-one-of-two-takers-both-past-their-SELECT
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada)]
+       (doseq [[c subject g] [["ADD" s 0] ["IN" nil nil]]]
+         (store/put-passkey-challenge! (aj/store ds) c subject g 9999)
+         (let [take! #(store/take-passkey-challenge! (aj/store %) c subject g)
+               {:keys [parked-in-time? exit slow fast]} (race ds a-delete take! take!)]
+           (is (and parked-in-time? (= :released exit)) (str engine ", " c ": the slow taker read the row and stopped before its DELETE"))
+           (is (= [[:ok {:ab/expires-at 9999}] [:ok nil]] [fast slow]) (str engine ", " c ": the first DELETE has it, and only it"))))))))
+
+(def ^:private hold-generation (starts #"UPDATE account_generation SET generation = generation"))
+
+(deftest a-passkey-challenge-is-recorded-once
+  (on-engines
+   (fn [engine ds]
+     (store/put-passkey-challenge! (aj/store ds) "C" nil nil 9)
+     (is (instance? SQLException (try (store/put-passkey-challenge! (aj/store ds) "C" nil nil 9) (catch SQLException e e)))
+         (str engine ": the key refuses a second row, which would be a second use")))))
+
+(deftest a-removal-between-a-sign-ins-reads-and-its-record-of-use-stops-it
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada) _ (store/add-passkey! (aj/store ds) s 0 a-row)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds (starts #"UPDATE passkey ") #(store/use-passkey! (aj/store %) s "Y3JlZC0x" 5 true) #(store/remove-passkeys! (aj/store %) s))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": the use was about to be recorded"))
+       (is (= [[:ok {:ab/removed 1 :ab/generation 1}] [:ok false]] [fast slow]) (str engine ": the removal has the last word"))))))
+
+(deftest a-revocation-that-lands-before-the-generation-is-held-leaves-no-passkey
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds hold-generation #(store/add-passkey! (aj/store %) s 0 a-row) #(aj/bump-generation! % s))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": the generation was about to be held"))
+       (is (= [[:ok 1] [:ok false]] [fast slow]) (str engine ": it moved, and the passkey was not added"))
+       (is (= 0 (count-of ds "passkey")) (str engine ": no row"))))))
+
+(defn- announcing
+  "A DataSource over `real` that delivers `promise` when a statement `accepts?` takes is
+  about to be sent."
+  [real accepts? promise]
+  (datasource-over real (fn [^Method m args]
+                          (when (and (= "prepareStatement" (.getName m)) (accepts? (first args))) (deliver promise :sent))
+                          args)))
+
+(deftest a-revocation-or-a-removal-waits-for-a-passkey-being-added--which-the-removal-then-finds
+  (doseq [[what act expected left] [["revocation" #(aj/bump-generation! %1 %2) 1 1]
+                                    ["removal" #(store/remove-passkeys! (aj/store %1) %2) {:ab/removed 1 :ab/generation 1} 0]]]
+    (on-engines
+     (fn [engine ds]
+       (let [s (aj/register! ds ada) label (str engine ", " what)
+             {parked :ds :keys [arrived release!]} (parking ds (starts #"INSERT INTO passkey "))
+             adding   (future (store/add-passkey! (aj/store parked) s 0 a-row))]
+         (try
+           (is (not= ::hang (deref arrived 10000 ::hang)) (str label ": the insert is about to be sent, the generation held"))
+           (let [asked  (promise)
+                 moving (future (act (announcing ds (starts #"UPDATE account_generation SET generation = (\?|generation \+)") asked) s))]
+             (is (= :sent (deref asked 10000 ::hang)) (str label ": it has asked for the generation"))
+             (is (= ::waiting (deref moving 300 ::waiting)) (str label ": and has not had it"))
+             (release!)
+             (is (= [true expected] [(deref adding 10000 ::hang) (deref moving 10000 ::hang)]) (str label ": both go through")))
+           (is (= left (count-of ds "passkey")) (str label ": and what is left"))
+           (finally (release!))))))))
+
+(deftest a-removal-moves-the-generation-and-deletes-in-one-act
+  ;; Seen from outside between the two, neither has happened: a sign-in at the generation
+  ;; it moves to, with a passkey not deleted yet, would open a session that outlives both.
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada) st (aj/store ds) _ (store/add-passkey! st s 0 a-row)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds (starts #"DELETE FROM passkey WHERE") #(store/remove-passkeys! (aj/store %) s)
+                 (fn [_] [(store/generation st s) (count (store/passkeys-of st s))]))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": the generation was moved and the delete about to be sent"))
+       (is (= [[:ok [0 1]] [:ok {:ab/removed 1 :ab/generation 1}]] [fast slow]) (str engine ": before, both; after, neither"))
+       (is (= [1 0] [(store/generation st s) (count (store/passkeys-of st s))]) (str engine ": and that is what is left"))))))
+
+(deftest the-row-a-generation-is-held-by-is-made-once--and-an-engine-that-refuses-it-is-an-error
+  (on-engines
+   (fn [engine ds]
+     (let [making (starts #"INSERT INTO account_generation") s (aj/register! ds ada)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds making #(store/add-passkey! (aj/store %) s 0 a-row) #(aj/bump-generation! % s))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": it had read that there was no row, and was about to make it"))
+       (is (= [[:ok 1] [:ok false]] [fast slow]) (str engine ": a first revocation made it, so the passkey is not added")))
+     (let [no       (SQLException. "refused by the test")
+           refusing (datasource-over ds (fn [^Method m args]
+                                          (when (and (= "prepareStatement" (.getName m)) (re-find #"INSERT INTO account_generation" (str (first args))))
+                                            (throw no))
+                                          args))
+           t        (aj/register! ds bob)]
+       (is (identical? no (try (store/add-passkey! (aj/store refusing) t 0 a-row) (catch SQLException e e)))
+           (str engine ": refused with nobody having made it"))))))
+
+(deftest two-subjects-adding-one-credential-id--the-key-gives-it-to-exactly-one
+  (on-engines
+   (fn [engine ds]
+     (let [s (aj/register! ds ada) t (aj/register! ds bob)
+           {:keys [parked-in-time? exit slow fast]}
+           (race ds hold-generation #(store/add-passkey! (aj/store %) s 0 a-row) #(store/add-passkey! (aj/store %) t 0 a-row))]
+       (is (and parked-in-time? (= :released exit)) (str engine ": the slow one was about to begin, past every read it makes"))
+       (is (= [[:ok true] [:ok false]] [fast slow]) (str engine ": the first has it and the second is told no"))
+       (is (= [[t]] (raw ds "SELECT subject FROM passkey")) (str engine ": and it is the first one's"))))))
+
+(deftest a-passkey-refused-for-anything-but-its-id-is-an-error--not-an-answer
+  (on-engines
+   (fn [engine ds]
+     (let [st (aj/store ds) s (aj/register! ds ada)]
+       (is (instance? SQLException (try (store/add-passkey! st s 0 (assoc a-row :ab/public-key nil)) (catch SQLException e e)))
+           (str engine ": a row the table does not admit"))
+       (doseq [[what f] [["add" #(store/add-passkey! st {:ab/bootstrap? true :ab/identifier ada} 0 a-row)]
+                         ["a challenge" #(store/put-passkey-challenge! st "C" {:ab/bootstrap? true :ab/identifier ada} 0 9)]]]
+         (is (= {:subject-type "clojure.lang.PersistentArrayMap"} (ex-data (refusal f)))
+             (str engine ": " what " for an identity with no account is refused by its class")))
+       (is (= [0 0] [(count-of ds "passkey") (count-of ds "passkey_challenge")]) (str engine ": nothing was written"))))))
+
+(deftest check-passkeys!-reads-every-column-its-statements-use--and-check!-asks-for-neither-table
+  (let [tables {"passkey"           [11 ["credential_key" "credential_id" "subject" "public_key" "algorithm" "sign_count"
+                                         "backup_eligible" "backed_up" "created_at"]]
+                "passkey_challenge" [13 ["challenge" "subject" "generation" "expires_at"]]}]
+    (doseq [[table [i cols]] tables, col cols]
+      ;; Without the index, which a drifted column would stop from being created.
+      (on-engines (vec (keep-indexed (fn [n s] (when (not= n 12) s))
+                                     (update aj/ddl i #(str/replace-first % (re-pattern (str "(?<=[( ])" col " ")) (str col "_drifted ")))))
+                  (fn [engine ds]
+                    (is (= {:table table :config-key [:datasource]} (ex-data (refusal #(aj/check-passkeys! ds))))
+                        (str engine ": " table "." col " renamed is refused naming its table")))))
+    (on-engines (subvec aj/ddl 0 11)
+                (fn [engine ds]
+                  (is (identical? ds (aj/check! ds)) (str engine ": check! passes without them"))
+                  (let [e (refusal #(aj/check-passkeys! ds))]
+                    (is (= {:table "passkey" :config-key [:datasource]} (ex-data e)) (str engine ": check-passkeys! does not"))
+                    (is (str/includes? (str (ex-message e)) "check-passkeys! could not read table passkey") (str engine ": and says who refuses")))
+                  (plant! ds "INSERT INTO login_challenge (token, identifier, expires_at) VALUES ('t', 'x', 100)")
+                  (is (= 1 (aj/reclaim-expired! ds 100)) (str engine ": and the links are still reclaimed without them"))))))
+
+(deftest reclaim-expired!-takes-the-expired-passkey-challenges-too--and-an-engine-that-refuses-is-not-silenced
+  (on-engines
+   (fn [engine ds]
+     (doseq [[c e] [["a" 100] ["b" 200] ["c" 300]]]
+       (plant! ds "INSERT INTO passkey_challenge (challenge, expires_at) VALUES (?, ?)" c e))
+     (is (= 2 (aj/reclaim-expired! ds 200)) (str engine ": at or before now"))
+     (is (= [["c"]] (raw ds "SELECT challenge FROM passkey_challenge")) (str engine ": the later one stays"))
+     (let [no (SQLException. "refused by the test")
+           refusing (datasource-over ds (fn [^Method m args]
+                                          (when (and (#{"prepareStatement"} (.getName m)) (re-find #"DELETE FROM passkey_challenge" (str (first args))))
+                                            (throw no))
+                                          args))]
+       (is (identical? no (try (aj/reclaim-expired! refusing 300) (catch SQLException e e))) (str engine ": a refusal is not read as an absent table"))))))

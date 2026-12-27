@@ -22,7 +22,8 @@
 (defn- fresh []
   (let [links    (abt/mailbox)
         ceremony (app/ceremony {:base-url base
-                                :deliver! (abt/deliver-into links)})]
+                                :deliver! (abt/deliver-into links)
+                                :notify!  (fn [_ _ _])})]
     {:links    links
      :ceremony ceremony
      :app      (app/handler ceremony {:session-key (wb-session/generate-key) :secure? false})}))

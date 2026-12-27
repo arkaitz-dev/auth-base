@@ -21,16 +21,18 @@
   (:require [clojure.string :as str]
             [clojure.tools.logging :as log]
             [dev.arkaitz.auth-base.instant :as instant]
+            [dev.arkaitz.auth-base.passkey :as passkey]
             [dev.arkaitz.auth-base.store :as store]
             [dev.arkaitz.auth-base.token :as token])
-  (:import [java.net IDN]
+  (:import [java.net IDN URI URISyntaxException]
+           [java.nio.charset StandardCharsets]
            [java.text Normalizer Normalizer$Form]
            [java.util Locale]))
 
 (def ^:private default-ttl-ms (* 15 60 1000))
 
 (def ^:private ceremony-keys
-  #{:store :deliver! :deliver-with-request! :notify! :link :ttl-ms :clock :bootstrap :normalise :on-unknown})
+  #{:store :deliver! :deliver-with-request! :notify! :link :ttl-ms :clock :bootstrap :normalise :on-unknown :passkeys})
 
 (defn- fail! [message config-key value]
   (throw (ex-info (str "auth-base ceremony: " message)
@@ -53,6 +55,39 @@
     (fail! ":link :attach-path must start with \"/\" and not end with one"
            [:link :attach-path] attach-path))
   link)
+
+(defn- relying-party
+  "What a passkey is bound to, from the origin the links already carry: `{:rp-id host
+  :origin origin}`, spelt as a browser spells them. Refused by name when it is one no
+  browser makes a passkey on, or one it would spell another way: every sign-in would fail."
+  [base-url]
+  (let [refuse (fn [why] (fail! (str ":link :base-url cannot carry passkeys: " why) [:link :base-url] base-url))
+        ^URI uri (try (URI. ^String base-url) (catch URISyntaxException _ (refuse "it is not a URL")))
+        scheme (.getScheme uri)
+        host   (some-> (.getHost uri) (.toLowerCase Locale/ROOT))
+        port   (.getPort uri)]
+    (when (or (nil? host) (.getUserInfo uri) (.getQuery uri) (.getFragment uri) (seq (.getPath uri)))
+      (refuse "it must be a scheme, a host in ASCII and at most a port"))
+    (when (or (str/starts-with? host "[") (re-find #"(?:^|\.)\d+\.?$" host) (str/ends-with? host "."))
+      (refuse "a passkey belongs to a domain name, not to an address"))
+    (when-not (or (= "https" scheme) (= "localhost" host) (str/ends-with? host ".localhost"))
+      (refuse "a browser makes passkeys over https alone, but on localhost"))
+    {:rp-id  host
+     :origin (str scheme "://" host (when-not (contains? #{-1 ({"https" 443 "http" 80} scheme)} port) (str ":" port)))}))
+
+(defn- check-passkeys!
+  "The `:passkeys` option as the acts read it, or nil without it."
+  [{passkeys :passkeys :keys [store notify! link]}]
+  (when (some? passkeys)
+    (when-not (and (map? passkeys) (= [:name] (keys passkeys))
+                   (string? (:name passkeys)) (not (str/blank? (:name passkeys))))
+      (fail! ":passkeys must be {:name \"Shop\"}, the name the browser shows" [:passkeys] passkeys))
+    (when-not (and (satisfies? store/Passkeys store) (satisfies? store/Identifiers store))
+      (fail! ":store must implement dev.arkaitz.auth-base.store/Passkeys and Identifiers for :passkeys"
+             [:store] (type store)))
+    (when-not (ifn? notify!)
+      (fail! ":notify! is needed for :passkeys: it tells the subject one was added or removed" [:notify!] nil))
+    (merge passkeys (relying-party (:base-url link)))))
 
 (defn- unicode-domain
   "`identifier` with each `xn--` label after its last `@` decoded; with no `@`, as given.
@@ -109,11 +144,12 @@
                 for the link, so the message can speak its language (`:wb/locale`,
                 `:wb/tr` under web-base). Exactly one of the two; `request` is nil
                 when `issue!` is called outside a request
-    :notify!    (fn [identifier message request]) — the two messages a second
-                identifier sends (SPEC §18): `{:ab/kind :attach-link :ab/link url}` to
-                the address being attached, and `{:ab/kind :attached :ab/identifier id}`
-                to the primary once it is. Needed only to attach; `auth-web/mail`
-                writes both
+    :notify!    (fn [identifier message request]) — the messages that are not a
+                sign-in link: `{:ab/kind :attach-link :ab/link url}` to the address
+                being attached (SPEC §18), and the notices `:attached`, `:detached`,
+                `:passkey-added` and `:passkeys-removed` (§18, §19). A later version may
+                add a kind. Needed to attach and for `:passkeys`; `auth-web/mail` writes
+                them all
     :link       {:base-url \"https://host\" :redeem-path \"/entrar\"} (required), and
                 `:attach-path`, where attach links are confirmed, to attach
     :ttl-ms     how long a challenge lives (default 15 minutes)
@@ -124,7 +160,12 @@
     :on-unknown (fn [identifier]) → a subject, or nil — how this host answers a
                 redemption by someone it has no record of. Absent, there is no
                 such answer and the redemption fails, which is what every host
-                before the first one that asked for this key wanted."
+                before the first one that asked for this key wanted.
+    :passkeys   {:name \"Shop\"}, to sign in with a passkey too (SPEC §19), the name being
+                what the browser shows. It needs a store with `store/Passkeys` and
+                `store/Identifiers`, `:notify!`, and a `:base-url` over https, or on
+                localhost. **A passkey belongs to that host for good**: under another
+                domain none of them signs in"
   [{:keys [store deliver! deliver-with-request! notify! link ttl-ms clock bootstrap normalise on-unknown] :as config}]
   ;; A key nobody reads is worse than a key nobody wrote: it is configuration
   ;; the host believes is in force. `:rate-limit` belongs to the handlers, and
@@ -161,7 +202,8 @@
     (fail! ":normalise must be a function of one identifier" [:normalise] normalise))
   (when-not (or (nil? on-unknown) (ifn? on-unknown))
     (fail! ":on-unknown must be a function of one identifier" [:on-unknown] on-unknown))
-  (let [normalise (or normalise normalise-default)]
+  (let [normalise (or normalise normalise-default)
+        passkeys  (check-passkeys! config)]
     {:store      store
      :deliver!   (or deliver-with-request! (fn [identifier link _request] (deliver! identifier link)))
      :notify!    notify!
@@ -170,7 +212,8 @@
      :clock      (or clock #(System/currentTimeMillis))
      :bootstrap  (into #{} (map normalise) bootstrap)
      :normalise  normalise
-     :on-unknown on-unknown}))
+     :on-unknown on-unknown
+     :passkeys   passkeys}))
 
 (defn- domain-of
   "What an operator may read of an address that could not be reached: its domain, which
@@ -407,6 +450,9 @@
   `session/re-establish` takes to keep the browser that asked signed in, when the
   subject revoked their own sessions.
 
+  **The subject's passkeys stay** (SPEC §19): signing out everywhere does not take back
+  the ways in. `remove-passkeys!` does, and revokes.
+
   A host page that revokes somebody calls `revoke!` itself, and `:on-revoke` does not run
   there: the hook is the handlers' sign-out-everywhere POST's alone, so cleanup a host
   keeps in it is called beside `revoke!` too."
@@ -414,24 +460,26 @@
   (move subject (revoke-to! ceremony subject)))
 
 (defn- revoke-to!
-  "`revoke!`, answering the generation the subject moved to."
-  [{:keys [store normalise]} subject]
-  (try
-    (store/drop-challenges! store (distinct (map normalise (if (bootstrap? subject)
-                                                             ;; No record, by definition: the store is not
-                                                             ;; asked about a key it never holds.
-                                                             [(:ab/identifier subject)]
-                                                             (store/identifiers-of store subject)))))
-    ;; Its attach links too (SPEC §18). The generation they carry dies with the move
-    ;; below anyway; dropping them first is the same order, and the disk.
-    (when (and (satisfies? store/Identifiers store) (not (bootstrap? subject)))
-      (store/drop-attach-challenges! store subject))
-    ;; Moved on both paths, once — what a `finally` did, but answering the generation,
-    ;; which a `finally` cannot.
-    (catch Throwable t
-      (store/bump-generation! store subject)
-      (throw t)))
-  (store/bump-generation! store subject))
+  "`revoke!`, answering the generation the subject moved to. `bump!` is what moves it."
+  ([{:keys [store] :as ceremony} subject]
+   (revoke-to! ceremony subject #(store/bump-generation! store subject)))
+  ([{:keys [store normalise]} subject bump!]
+   (try
+     (store/drop-challenges! store (distinct (map normalise (if (bootstrap? subject)
+                                                              ;; No record, by definition: the store is not
+                                                              ;; asked about a key it never holds.
+                                                              [(:ab/identifier subject)]
+                                                              (store/identifiers-of store subject)))))
+     ;; Its attach links too (SPEC §18). The generation they carry dies with the move
+     ;; below anyway; dropping them first is the same order, and the disk.
+     (when (and (satisfies? store/Identifiers store) (not (bootstrap? subject)))
+       (store/drop-attach-challenges! store subject))
+     ;; Moved on both paths, once — what a `finally` did, but answering the generation,
+     ;; which a `finally` cannot.
+     (catch Throwable t
+       (bump!)
+       (throw t)))
+   (bump!)))
 
 ;; --- a second identifier (SPEC §18) --------------------------------------------------
 
@@ -455,8 +503,22 @@
   [notify! identifier message request]
   (try
     (notify! identifier message request)
+    (catch InterruptedException e
+      ;; Still the thread's, for whoever waits next: only its message was lost.
+      (.interrupt (Thread/currentThread))
+      (log/warn e (str "auth-base: delivery interrupted for " (domain-of identifier))))
     (catch Exception e
       (log/warn e (str "auth-base: delivery failed for " (domain-of identifier))))))
+
+(defn- with-passkeys
+  "`message`, saying how many passkeys the subject signs in with when they are on. What it
+  tells of has happened, so a count that fails is left out of it and logged."
+  [message {:keys [store passkeys]} subject]
+  (if-some [n (when passkeys
+                (try (count (store/passkeys-of store subject))
+                     (catch Exception e (log/warn e "auth-base: a notice goes without the number of passkeys"))))]
+    (assoc message :ab/passkeys n)
+    message))
 
 (defn issue-attach!
   "Records an attach link for `identifier` on behalf of `subject`, an account's — the
@@ -515,7 +577,8 @@
   never is. A removal drops that
   address's pending sign-in links, revokes the subject — an address is removed because
   its mailbox was lost, and the sessions opened through it are the subject's — and
-  tells the primary (SPEC §18). The handler re-establishes the session that asked with
+  tells the primary (SPEC §18), with how many passkeys still sign in, since those stay
+  (§19). The handler re-establishes the session that asked with
   that move, keeping when it signed in."
   [{:keys [normalise notify!] :as ceremony} subject identifier request]
   (let [store (attaching! ceremony)]
@@ -534,5 +597,144 @@
                    (try (vreset! moved (revoke-to! ceremony subject))
                         (finally
                           (when-let [primary (store/primary-of store subject)]
-                            (notify-safely! notify! primary {:ab/kind :detached :ab/identifier identifier} request))))))
+                            (notify-safely! notify! primary
+                                            (with-passkeys {:ab/kind :detached :ab/identifier identifier} ceremony subject)
+                                            request))))))
             (move subject @moved)))))))
+
+;; --- passkeys (SPEC §19) --------------------------------------------------------------
+
+(def ^:private passkey-ttl-ms
+  "How long a passkey challenge lives: what the specification suggests a person be given."
+  (* 5 60 1000))
+
+(defn- passkeying!
+  "The ceremony's store, refused unless `:passkeys` is on."
+  [{:keys [store passkeys]}]
+  (when-not passkeys
+    (fail! ":passkeys is needed to sign in with one" [:passkeys] nil))
+  store)
+
+(defn user-handle
+  "What a passkey of `subject` carries as its user, in base64url: 32 bytes that say nothing
+  about the person and are the same for every passkey of theirs. **A stored value**: another
+  derivation would orphan every passkey already made."
+  [subject]
+  (passkey/encode (passkey/sha-256 (.getBytes (str "auth-base passkey " subject) StandardCharsets/UTF_8))))
+
+(defn passkeys-of
+  "The passkeys `subject` signs in with, oldest first, as `store/Passkeys` describes them;
+  empty for nobody, a bootstrap identity, or with `:passkeys` off."
+  [{:keys [store passkeys]} subject]
+  (if (and passkeys (account? subject)) (vec (store/passkeys-of store subject)) []))
+
+(defn issue-passkey-challenge!
+  "Records and answers what a browser has to sign, once and within five minutes: to sign
+  in, or, given an account's `subject` and the `generation` of the live session that asks,
+  to add a passkey."
+  ([ceremony] (issue-passkey-challenge! ceremony nil nil))
+  ([{:keys [clock] :as ceremony} subject generation]
+   (let [store     (passkeying! ceremony)
+         challenge (token/mint)]
+     (when (bootstrap? subject)
+       (throw (ex-info "auth-base: a passkey needs an account's subject; a bootstrap identity has none" {})))
+     (store/put-passkey-challenge! store challenge subject generation (instant/later (clock) passkey-ttl-ms))
+     challenge)))
+
+(defn- take-live-challenge!
+  "The challenge `posted` answers, spent, or nil when there is none, it was recorded for
+  somebody else (and stays), or it has expired."
+  [{:keys [store clock]} {:keys [challenge]} subject generation]
+  (when (token/well-formed? challenge)
+    (when-let [row (store/take-passkey-challenge! store challenge subject generation)]
+      (when (< (clock) (:ab/expires-at row)) challenge))))
+
+(defn- verified
+  "`result`, or nil and a line in the log when it is a refusal. The reason is the
+  operator's: whoever is signing in is told the same whatever it was."
+  [result]
+  (if-some [reason (:ab/refused result)]
+    (if (= :client-data-shape reason)
+      ;; Not somebody's mistake but a browser writing what this version does not know.
+      (log/warn "auth-base: a passkey was refused because its client data has an unknown shape")
+      (log/info (str "auth-base: a passkey was refused: " (name reason))))
+    result))
+
+(defn redeem-passkey!
+  "What `redeem-detail!` answers for a link — `{:ab/subject s :ab/generation g
+  :ab/registered? false}` or nil — for what a browser posted after signing a challenge of
+  `issue-passkey-challenge!`: `{:challenge :credential-id :client-data :authenticator-data
+  :signature :user-handle}`, all text. It never registers anybody.
+
+  The challenge is spent before anything is judged. The generation is read before the
+  passkey is recorded as used, which fails once it has been removed: so once it has been
+  read, a removal or a revocation ends the session being born, or stops it.
+
+  A signature counter that did not move is logged and not refused: it may say the passkey
+  was copied, and refusing would let whoever copied it lock its owner out."
+  [{:keys [passkeys] :as ceremony} posted]
+  (let [store (passkeying! ceremony)]
+    (when-some [challenge (take-live-challenge! ceremony posted nil nil)]
+      (when-some [passkey (when (passkey/credential-id? (:credential-id posted))
+                            (store/passkey-by-id store (:credential-id posted)))]
+        (let [subject    (:ab/subject passkey)
+              primary    (store/primary-of store subject)
+              ;; The account may have been deleted by the host since.
+              known?     (and (some? primary) (= subject (store/subject-for store primary)))
+              generation (store/generation store subject)
+              used       (when known?
+                           (verified (passkey/authenticate (assoc passkeys :challenge challenge :user-handle (user-handle subject))
+                                                           passkey posted)))]
+          (when used
+            (let [before (:ab/sign-count passkey) now (:ab/sign-count used)]
+              (when (and (pos? (max before now)) (<= now before))
+                (log/warn "auth-base: a passkey's signature counter did not move on: it may have been copied")))
+            (when (store/use-passkey! store subject (:ab/credential-id passkey) (:ab/sign-count used) (:ab/backed-up? used))
+              {:ab/subject subject :ab/generation generation :ab/registered? false})))))))
+
+(defn- tell-every-address!
+  "`message` to every address of `subject`: whoever holds one of them alone could be who
+  added the passkey, or who removed it. That is done by now, so addresses that cannot be
+  read are logged, as a message that did not leave is."
+  [{:keys [store notify!]} subject message request]
+  (doseq [identifier (try (store/identifiers-of store subject)
+                          (catch Exception e (log/warn e "auth-base: a notice about passkeys was not sent")))]
+    (notify-safely! notify! identifier message request)))
+
+(defn add-passkey!
+  "Records for `subject`, an account's, the passkey a browser made with a challenge of
+  `issue-passkey-challenge!`, tells every address of theirs, and answers whether it did.
+  `posted` is `{:challenge :credential-id :client-data :authenticator-data :public-key}`,
+  text, and `:algorithm`, a number.
+
+  `generation` is the asking session's own, and the store writes the passkey only while
+  the subject is still at it: a passkey outlives a revocation, so one added by a session
+  that has just been revoked would be a way back in."
+  [{:keys [clock passkeys] :as ceremony} subject generation posted request]
+  (let [store (passkeying! ceremony)]
+    (boolean
+     (when (account? subject)
+       (when-some [challenge (take-live-challenge! ceremony posted subject generation)]
+         (when-some [made (verified (passkey/register (assoc passkeys :challenge challenge) posted))]
+           (when (store/add-passkey! store subject generation (assoc made :ab/created-at (clock)))
+             (tell-every-address! ceremony subject (with-passkeys {:ab/kind :passkey-added} ceremony subject) request)
+             true)))))))
+
+(defn remove-passkeys!
+  "Removes every passkey of `subject`, revokes the subject, tells every address of theirs
+  when there was any, and answers the move, as `revoke!` does. What the page's button does,
+  and what an operator calls for somebody who has lost a device; revoking comes with it
+  because the sessions a lost device opened are the subject's."
+  [ceremony subject request]
+  (let [store (passkeying! ceremony)]
+    (if-not (account? subject)
+      (revoke! ceremony subject)
+      (let [removed (volatile! 0)]
+        (try
+          (move subject (revoke-to! ceremony subject #(let [{:ab/keys [generation] n :ab/removed} (store/remove-passkeys! store subject)]
+                                                        (vreset! removed n)
+                                                        generation)))
+          ;; Whatever else failed: they are gone, and a second try would find none to tell of.
+          (finally
+            (when (pos? @removed)
+              (tell-every-address! ceremony subject {:ab/kind :passkeys-removed} request))))))))

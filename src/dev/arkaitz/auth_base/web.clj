@@ -32,16 +32,21 @@
   `.ab-reauth`, `.ab-skip` and `.ab-account`, and whose link in `sign-out` is
   `.ab-addresses` — and inside it
   `.ab-title`, `.ab-notice` (`.ab-notice-ok`, `.ab-notice-error`), `.ab-form`,
-  `.ab-label`, `.ab-input`, `.ab-submit` and `.ab-note`; `.ab-sign-out` with
+  `.ab-label`, `.ab-input`, `.ab-submit` and `.ab-note`; with passkeys (since 0.22.0),
+  `.ab-passkey`, the form `/ab/passkey.js` reveals, `.ab-passkey-failed` and
+  `.ab-passkey-limited` in it, and on the addresses page `.ab-passkeys`, `.ab-subtitle`
+  and `.ab-remove-all`; `.ab-sign-out` with
   `.ab-everywhere`, and `.ab-sign-in`. No inline style, so a CSP's `style-src 'self'`
   refuses nothing.
 
   The ceremony itself never loads this namespace: `ceremony`, `handlers`, `session`,
   `store` and `jdbc` run under any Ring host, which the harness proves."
   (:refer-clojure :exclude [identity])
-  (:require [dev.arkaitz.auth-base.handlers :as handlers]
+  (:require [clojure.string :as str]
+            [dev.arkaitz.auth-base.handlers :as handlers]
             [dev.arkaitz.auth-base.session :as session]
-            [dev.arkaitz.web-base.security :as security]))
+            [dev.arkaitz.web-base.security :as security])
+  (:import [java.time Instant LocalDate ZoneOffset]))
 
 (def dict
   "Every string the standard pages show, under `:ab`, per locale. Tempura reads
@@ -86,7 +91,24 @@
              :mail-attached-subject "An address was added to your account"
              :mail-attached-body  "This address can now sign in to your account. If it was not you, sign in and remove it:"
              :mail-detached-subject "An address was removed from your account"
-             :mail-detached-body  "This address can no longer sign in to your account. If it was not you, sign in, check your addresses and sign out everywhere:"}}
+             :mail-detached-body  "This address can no longer sign in to your account. If it was not you, sign in, check your addresses and sign out everywhere:"
+             :passkey             "Sign in with a passkey"
+             :passkey-failed      "The passkey did not sign you in. Try again, or ask for a link."
+             :passkey-limited     "Too many attempts from here. Wait a few minutes and try again."
+             :passkeys-title      "Passkeys"
+             :passkeys-none       "Sign in with your fingerprint, your face or a security key instead of waiting for a link."
+             :passkeys-added-on   "Added on"
+             :passkeys-add        "Add a passkey"
+             :passkeys-remove     "Remove all the passkeys"
+             :passkeys-remove-note "Every other session is signed out too. You will have to add again the ones you still use."
+             :passkeys-added      "Passkey added."
+             :passkeys-removed    "Passkeys removed. Every other session has been signed out."
+             :passkeys-failed     "No passkey was added. This device may already hold one for this account."
+             :mail-passkeys       "Passkeys that can sign in to your account now:"
+             :mail-passkey-added-subject "A passkey was added to your account"
+             :mail-passkey-added-body "Whoever holds it can sign in without a link. If it was not you, sign in, open the page of your addresses and remove all the passkeys: it signs out every other session too."
+             :mail-passkeys-removed-subject "The passkeys of your account were removed"
+             :mail-passkeys-removed-body "From now on only a link signs in to your account. If it was not you, sign in, check your addresses and sign out everywhere."}}
    :es {:ab {:title               "Entrar"
              :label               "Dirección de correo"
              :submit              "Enviarme un enlace"
@@ -126,7 +148,24 @@
              :mail-attached-subject "Se ha añadido una dirección a tu cuenta"
              :mail-attached-body  "Esta dirección ya puede entrar en tu cuenta. Si no has sido tú, entra y quítala:"
              :mail-detached-subject "Se ha quitado una dirección de tu cuenta"
-             :mail-detached-body  "Esta dirección ya no puede entrar en tu cuenta. Si no has sido tú, entra, revisa tus direcciones y sal en todas partes:"}}})
+             :mail-detached-body  "Esta dirección ya no puede entrar en tu cuenta. Si no has sido tú, entra, revisa tus direcciones y sal en todas partes:"
+             :passkey             "Entrar con una llave de acceso"
+             :passkey-failed      "La llave de acceso no te ha hecho entrar. Vuelve a intentarlo o pide un enlace."
+             :passkey-limited     "Demasiados intentos desde aquí. Espera unos minutos y vuelve a intentarlo."
+             :passkeys-title      "Llaves de acceso"
+             :passkeys-none       "Entra con tu huella, tu cara o una llave de seguridad en vez de esperar un enlace."
+             :passkeys-added-on   "Añadida el"
+             :passkeys-add        "Añadir una llave de acceso"
+             :passkeys-remove     "Quitar todas las llaves de acceso"
+             :passkeys-remove-note "También se cierran las demás sesiones. Tendrás que volver a añadir las que sigas usando."
+             :passkeys-added      "Llave de acceso añadida."
+             :passkeys-removed    "Llaves de acceso quitadas. Se han cerrado las demás sesiones."
+             :passkeys-failed     "No se ha añadido ninguna llave de acceso. Puede que este dispositivo ya tenga una de esta cuenta."
+             :mail-passkeys       "Llaves de acceso que ahora pueden entrar en tu cuenta:"
+             :mail-passkey-added-subject "Se ha añadido una llave de acceso a tu cuenta"
+             :mail-passkey-added-body "Quien la tenga puede entrar sin enlace. Si no has sido tú, entra, abre la página de tus direcciones y quita todas las llaves de acceso: también se cierran las demás sesiones."
+             :mail-passkeys-removed-subject "Se han quitado las llaves de acceso de tu cuenta"
+             :mail-passkeys-removed-body "Desde ahora solo un enlace hace entrar en tu cuenta. Si no has sido tú, entra, revisa tus direcciones y sal en todas partes."}}})
 
 (defn- t
   "The string `k` names, in the request's language, or else in English: outside
@@ -151,6 +190,13 @@
   {:subject (t request :mail-subject)
    :text    (str (t request :mail-body) "\n\n" link "\n")})
 
+(defn- how-many
+  "The line that says how many passkeys there are, or nothing when there are none or their
+  number could not be read."
+  [request passkeys]
+  (when (pos? (or passkeys 0))
+    (str "\n" (t request :mail-passkeys) " " passkeys "\n")))
+
 (defn mail
   "The standard text of a message the ceremony's `:notify!` hands over (SPEC §18), in
   `request`'s language: `{:subject s :text t}`, for a host's mailer.
@@ -159,15 +205,22 @@
                  (mail/send! mailer (assoc (auth-web/mail request message) :to identifier)))
 
   An attach link is set on a line of its own, as the sign-in link is; a notice names the
-  address that was added or removed, on its own line too, never through the translator."
-  [request {:ab/keys [kind link identifier]}]
+  address that was added or removed, on its own line too, never through the translator.
+  A notice about passkeys, or about an address removed from an account that has any, says
+  how many still sign in: they outlive both (SPEC §19)."
+  [request {:ab/keys [kind link identifier passkeys]}]
   (case kind
+    :passkey-added    {:subject (t request :mail-passkey-added-subject)
+                       :text    (str (t request :mail-passkey-added-body) "\n" (how-many request passkeys))}
+    :passkeys-removed {:subject (t request :mail-passkeys-removed-subject)
+                       :text    (str (t request :mail-passkeys-removed-body) "\n")}
     :attach-link {:subject (t request :mail-attach-subject)
                   :text    (str (t request :mail-attach-body) "\n\n" link "\n")}
     :attached    {:subject (t request :mail-attached-subject)
                   :text    (str (t request :mail-attached-body) "\n\n" identifier "\n")}
     :detached    {:subject (t request :mail-detached-subject)
-                  :text    (str (t request :mail-detached-body) "\n\n" identifier "\n")}))
+                  :text    (str (t request :mail-detached-body) "\n\n" identifier "\n"
+                                (how-many request passkeys))}))
 
 (defn- state-name [{:keys [sent? spent? limited? confirm? identifiers? attach-confirm? attach-elsewhere?]}]
   (cond identifiers? "identifiers" attach-confirm? "attach-confirm" attach-elsewhere? "attach-elsewhere"
@@ -180,10 +233,11 @@
   [request state]
   (when-let [[kind k] (cond (:sent? state)    [:ok :sent]
                             (:spent? state)   [:error :spent]
+                            (:passkey-failed? state) [:error :passkey-failed]
                             (:limited? state) [:error :limited])]
     [:p {:class (str "ab-notice ab-notice-" (name kind)) :role (if (= :ok kind) "status" "alert")}
      [:strong (t request k)]
-     (when-let [detail (not-empty (t request (keyword (str (name k) "-detail"))))]
+     (when-let [detail (when-not (= :passkey-failed k) (not-empty (t request (keyword (str (name k) "-detail")))))]
        (list " " detail))]))
 
 (defn sign-in-form
@@ -208,6 +262,27 @@
    [:p.ab-note (t request :confirm)]
    [:button.ab-submit {:type "submit"} (t request :confirm-submit)]])
 
+(defn- passkey-form
+  "A form `/ab/passkey.js` reveals where the browser has passkeys, and submits once the
+  person has used one: `data` is what the browser is asked with. Without the script it
+  stays hidden, and the page is the one without passkeys."
+  [request {:keys [action challenge rp-id]} data label failed]
+  [:form (merge {:class "ab-passkey" :method "post" :action action :hidden true
+                 :data-challenge challenge :data-rp-id rp-id}
+                data)
+   (security/csrf-field request)
+   [:button.ab-submit {:type "submit"} (t request label)]
+   [:p.ab-notice.ab-notice-error.ab-passkey-failed {:role "alert" :hidden true} (t request failed)]
+   [:p.ab-notice.ab-notice-error.ab-passkey-limited {:role "alert" :hidden true} (t request :passkey-limited)]])
+
+(defn passkey-button
+  "Signing in with a passkey, for a sign-in view that draws its own page (since 0.22.0):
+  nothing unless `state` carries `:passkey`, as every state with the sign-in form does
+  when the ceremony has `:passkeys`. `view` draws it under the form."
+  [request {:keys [passkey]}]
+  (when passkey
+    (passkey-form request passkey {:data-ab-passkey "get"} :passkey :passkey-failed)))
+
 (defn- identifiers-notice
   "The line the identifiers page carries for what just happened, or nil."
   [request state]
@@ -215,11 +290,44 @@
                             (:sent? state)    [:ok :addresses-sent]
                             (:added? state)   [:ok :addresses-added]
                             (:removed? state) [:ok :addresses-removed]
+                            (:passkey-added? state)    [:ok :passkeys-added]
+                            (:passkeys-removed? state) [:ok :passkeys-removed]
+                            (:passkey-failed? state)   [:error :passkeys-failed]
                             (:taken? state)   [:error :addresses-taken]
                             (:spent? state)   [:error :addresses-spent]
                             (:limited? state) [:error :limited])]
     [:p {:class (str "ab-notice ab-notice-" (name kind)) :role (if (= :ok kind) "status" "alert")}
      [:strong (t request k)]]))
+
+(defn passkeys-section
+  "The passkeys of the addresses page: each by the day it was added, in UTC, and, after a
+  recent sign-in, a button that adds one and another that removes them all. Nothing unless
+  the ceremony has `:passkeys`."
+  [request {:keys [passkeys passkey primary recent?]}]
+  (when passkey
+    [:section.ab-passkeys
+     [:h2.ab-subtitle (t request :passkeys-title)]
+     (if (seq passkeys)
+       [:ul.ab-list
+        (for [{:ab/keys [created-at]} passkeys
+              :let [day (str (LocalDate/ofInstant (Instant/ofEpochMilli created-at) ZoneOffset/UTC))]]
+          [:li.ab-item [:span (t request :passkeys-added-on) " " [:time {:datetime day} day]]])]
+       [:p.ab-note (t request :passkeys-none)])
+     (when recent?
+       (list
+        (passkey-form request passkey
+                      {:data-ab-passkey  "create"
+                       :data-name        (:name passkey)
+                       :data-user-handle (:user-handle passkey)
+                       :data-user-name   primary
+                       ;; So a device that holds one says so, instead of replacing it.
+                       :data-exclude     (str/join " " (map :ab/credential-id passkeys))}
+                      :passkeys-add :passkeys-failed)
+        (when (seq passkeys)
+          [:form.ab-remove-all {:method "post" :action (:remove passkey)}
+           (security/csrf-field request)
+           [:p.ab-note (t request :passkeys-remove-note)]
+           [:button.ab-submit {:type "submit"} (t request :passkeys-remove)]])))]))
 
 (defn identifiers-page
   "The page of a subject's sign-in addresses: each listed, the primary marked and the
@@ -247,6 +355,7 @@
                         :autocomplete "email" :maxlength 320}]
       [:button.ab-submit {:type "submit"} (t request :addresses-submit)]]
      [:p.ab-note [:a.ab-reauth {:href login} (t request :addresses-reauth)]])
+   (passkeys-section request state)
    (when (:welcome? state)
      [:p.ab-note [:a.ab-skip {:href skip} (t request :addresses-skip)]])])
 
@@ -275,7 +384,7 @@
        :else (list (notice request state)
                    (if (:confirm? state)
                      (confirm-form request state)
-                     (sign-in-form request state))))
+                     (list (sign-in-form request state) (passkey-button request state)))))
      (when-let [note (not-empty (t request :note))]
        [:p.ab-note note])]))
 
@@ -338,6 +447,9 @@
   instances allow N times `:limit`, unless `:rate-limit` is `auth-jdbc/rate-limiter`,
   which every instance shares.
 
+  With `:passkeys` in the ceremony it also brings their routes and `/ab/passkey.js`, and
+  needs an `:identifiers-path` (since 0.22.0, SPEC §19).
+
   The routes also carry `wrap-revoked`, so a revoked session's cookie is thrown away at
   the login page; the host's own routes take it as route middleware if it wants the
   same there."
@@ -346,6 +458,7 @@
     (throw (ex-info "auth-base web: :layouts must be a vector of layout functions"
                     {:config-key [:layouts] :value layouts})))
   (let [opts (merge defaults {:view view :identifiers-view view} (dissoc opts :layouts))]
+    (cond->
     {:wb.plugin/name :auth-base
      :routes         [(into ["" (cond-> {:middleware [[session/wrap-revoked ceremony]]}
                                   (seq layouts) (assoc :wb/layouts layouts))]
@@ -354,4 +467,5 @@
      :stylesheets    ["/ab/ab.css"]
      :i18n           {:dict dict}
      :subject-fn     (session/subject-fn ceremony)
-     :login-path     (:login-path opts)}))
+     :login-path     (:login-path opts)}
+      (:passkeys ceremony) (assoc :scripts ["/ab/passkey.js"]))))

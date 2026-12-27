@@ -248,8 +248,20 @@
       (is (nil? r1) "an identifier the store does not know has no subject")
       (is (nil? r2) "and still has none when asked a second time")
       (is (= before after) "asking created nothing")
-      (is (= {:challenges {} :attach-challenges {} :subjects {"known@x" :subj-1} :attached #{} :generations {}} after)
+      (is (= {:challenges {} :attach-challenges {} :subjects {"known@x" :subj-1} :attached #{} :generations {}
+              :passkeys {} :passkey-challenges {}}
+             after)
           "and the state is exactly what it was seeded with"))))
+
+(deftest an-expired-passkey-challenge-is-gone-with-the-next-one-recorded
+  ;; Anybody may ask for one and never answer it, so nothing else would remove them.
+  (let [now   (atom 1000)
+        store (store/in-memory {:clock (fn [] @now)})]
+    (store/put-passkey-challenge! store "dead" nil nil 1500)
+    (store/put-passkey-challenge! store "live" nil nil 1501)
+    (reset! now 1500)
+    (store/put-passkey-challenge! store "new" nil nil 9999)
+    (is (= #{"live" "new"} (set (keys (:passkey-challenges @(.-state store))))))))
 
 (deftest reading-creates-nothing--generation-and-a-miss-on-take
   ;; SPEC §12: a bootstrap identity enters "without any row being created". A
