@@ -6,7 +6,7 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
-## 0.22.0 — unreleased
+## 0.22.0 — 2026-12-27
 
 - **Fixed:** a "sign out everywhere" that landed while a link was being redeemed, after the
   link was taken and before the session was written, did not end that session. A redemption
