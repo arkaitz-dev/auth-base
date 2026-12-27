@@ -1,0 +1,99 @@
+;; What this library did not produce itself, for passkey_test: the only oracle that can tell
+;; a verifier and an authenticator of ours apart from one mistake shared by both.
+;;
+;; :w3c is from "Web Authentication: An API for accessing Public Key Credentials, Level 3",
+;; section 16, Test Vectors (https://www.w3.org/TR/webauthn-3/), read 2026-12-27.
+;; Copyright (c) World Wide Web Consortium. https://www.w3.org/copyright/software-license/
+;; Bytes respelt in base64url; :authenticator-data of :create and :key were taken out of the
+;; attestation object, whose public key is x and y, or n and e, as COSE carries them.
+;;
+;; :browsers is what real ones answered on http://localhost:3999 on 2026-12-27: Chrome with
+;; its virtual authenticator, Safari and Firefox 162 with the platform's.
+{:w3c {:none-es256 {:algorithm -7
+                    :key {:x "r--hb5fKmy0j64bMtkCY0g25CFYGLrJJwzqbZy8m32E"
+                          :y "kwpWuHovymYzSwNFir-HlxfBLMaO1zKQry4mZHlrkiA"}
+                    :create {:challenge "AMMPt4UxxGTStncdq417YDwBFi8vpIa-pw8oOuVW4TA"
+                             :credential-id "-R85HbTJsv3g6nAYnLo_tj9Xm6YSKzOtlP8-wzAIS-Q"
+                             :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQU1NUHQ0VXh4R1RTdG5jZHE0MTdZRHdCRmk4dnBJYS1wdzhvT3VWVzRUQSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6ZmFsc2UsImV4dHJhRGF0YSI6ImNsaWVudERhdGFKU09OIG1heSBiZSBleHRlbmRlZCB3aXRoIGFkZGl0aW9uYWwgZmllbGRzIGluIHRoZSBmdXR1cmUsIHN1Y2ggYXMgdGhpczogQmtRZURqZGNUQnJYQmlBd0pUTEU1USJ9"
+                             :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LVZAAAAAIRGzLmrHbN0dQsjZ_9vOh8AIPkfOR20ybL94OpwGJy6P7Y_V5umEiszrZT_PsMwCEvkpQECAyYgASFYIK_voW-XypstI-uGzLZAmNINuQhWBi6yScM6m2cvJt9hIlggkwpWuHovymYzSwNFir-HlxfBLMaO1zKQry4mZHlrkiA"}
+                    :get {:challenge "OcDnUhQXulTUPo3JUXT0I97pvzzYBP9tZchXyav01Ag"
+                          :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiT2NEblVoUVh1bFRVUG8zSlVYVDBJOTdwdnp6WUJQOXRaY2hYeWF2MDFBZyIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6ZmFsc2V9"
+                          :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LUZAAAAAA"
+                          :signature "MEYCIQD1Ck4uRAkknEqFO6NhKC8JhB303UVHoTqHeAIY3v_NOAIhAISArA8Lk1OBdPV1vxGh3V14xuSGAT-TcpXqE2U-Mx6H"}}
+       :none-es256-crossOrigin {:algorithm -7
+                                :key {:x "IiAKRz-QsRB4hRVQ0DtORKInn4xOyiezFT3t_gPk6X0"
+                                      :y "y9C-ledGrW9agZG-EXVuTAQg5y9ltGbTm8VrixI6nG4"}
+                                :create {:challenge "O-WqzQNTcUJHI0CrWWnyQPHYdxbiC2gHrCMGVfpLO0k"
+                                         :credential-id "bhBQwNLKLwfHVcssZqdMZPpDBlwY-Tg1TZkV2yvVzlc"
+                                         :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiTy1XcXpRTlRjVUpISTBDcldXbnlRUEhZZHhiaUMyZ0hyQ01HVmZwTE8wayIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6dHJ1ZSwiZXh0cmFEYXRhIjoiY2xpZW50RGF0YUpTT04gbWF5IGJlIGV4dGVuZGVkIHdpdGggYWRkaXRpb25hbCBmaWVsZHMgaW4gdGhlIGZ1dHVyZSwgc3VjaCBhcyB0aGlzOiB6WnF1RXREUjlEV3FwVzV0QldURnVnIn0"
+                                         :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LVFAAAAAIg_T2AU8ZwJ2HqjgSO-SNAAIG4QUMDSyi8Hx1XLLGanTGT6QwZcGPk4NU2ZFdsr1c5XpQECAyYgASFYICIgCkc_kLEQeIUVUNA7TkSiJ5-MTsonsxU97f4D5Ol9Ilggy9C-ledGrW9agZG-EXVuTAQg5y9ltGbTm8VrixI6nG4"}
+                                :get {:challenge "h2qlF7qD_e5l_P_bykyE7q5dVPgEGh_IXJkeW7snMTc"
+                                      :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiaDJxbEY3cURfZTVsX1BfYnlreUU3cTVkVlBnRUdoX0lYSmtlVzdzbk1UYyIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6dHJ1ZSwiZXh0cmFEYXRhIjoiY2xpZW50RGF0YUpTT04gbWF5IGJlIGV4dGVuZGVkIHdpdGggYWRkaXRpb25hbCBmaWVsZHMgaW4gdGhlIGZ1dHVyZSwgc3VjaCBhcyB0aGlzOiA5MnBjVFZEMEFieS1xNGR0bWo2ZWZnIn0"
+                                      :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LUFAAAAAA"
+                                      :signature "MEYCIQDrEvzyOxJ2TA8SLiI3H6uS4oOHn9eY847hhByVG25A5wIhAMdiN_-dt3s8VvMIN82moJrPoukVVE5gnAczsRhANtHP"}}
+       :none-es256-topOrigin {:algorithm -7
+                              :key {:x "ocR8HYLaTr6CzXIgcQKzgGcHAZk7w1OYri5XJkJ_4B0"
+                                    :y "hsEIDYKYcCjH9U7LGwEYXeJDs1kpSg7SEM1HSA8K3Ig"}
+                              :create {:challenge "Th9MYZhpnjPBTxkhU_Sdfg6ONXfVrEFsXzrckqQfJ-U"
+                                       :credential-id "uK1ZuZYEerGOLOtXIGw2LaV0WHk0gfSo6_EBx8p8wPE"
+                                       :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiVGg5TVlaaHBualBCVHhraFVfU2RmZzZPTlhmVnJFRnNYenJja3FRZkotVSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6dHJ1ZSwidG9wT3JpZ2luIjoiaHR0cHM6Ly9leGFtcGxlLmNvbSJ9"
+                                       :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LVBAAAAAJdYb9CXmadkAcIARVCZ7yoAILitWbmWBHqxjizrVyBsNi2ldFh5NIH0qOvxAcfKfMDxpQECAyYgASFYIKHEfB2C2k6-gs1yIHECs4BnBwGZO8NTmK4uVyZCf-AdIlgghsEIDYKYcCjH9U7LGwEYXeJDs1kpSg7SEM1HSA8K3Ig"}
+                              :get {:challenge "1UpcjKS2Ko47syHjsrxzhW-FoQFQ2yk5rBlXOeseoGY"
+                                    :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiMVVwY2pLUzJLbzQ3c3lIanNyeHpoVy1Gb1FGUTJ5azVyQmxYT2VzZW9HWSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6dHJ1ZSwidG9wT3JpZ2luIjoiaHR0cHM6Ly9leGFtcGxlLmNvbSIsImV4dHJhRGF0YSI6ImNsaWVudERhdGFKU09OIG1heSBiZSBleHRlbmRlZCB3aXRoIGFkZGl0aW9uYWwgZmllbGRzIGluIHRoZSBmdXR1cmUsIHN1Y2ggYXMgdGhpczogVWlGb0pNVlJRSERBRldGaTR2eFVwUSJ9"
+                                    :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LUFAAAAAA"
+                                    :signature "MEUCIQC1pwyBeA1fzJpPKunKrpkFj4rMr1i5H7WTKWRsKKxv_AIgEuEBwWXbPI6ZV_DFTdbKm1a8O9LygL0vqmwdAsblwXE"}}
+       :none-es256-long-credential-id {:algorithm -7
+                                       :key {:x "O4F2t1BEicxZMEbXmIq7eQWnQt5qws3HSKhzxmPpDLE"
+                                             :y "FDbV7cmnXyOZnu-dWVClwkVVFO4QFAhHIPhBoGuCihE"}
+                                       :create {:challenge "ERPHJlzPXmUSQoL6HXgZp6FMuFOapM2-x0h-XzXY7Gw"
+                                                :credential-id "OnYaThZ0rWxDBYaUNcDu6cKGFywim7kbSLStoUDAhjQXAxMFzOW0onqI1_5yil9aYn3ncbS0Dnfxh5gMEk-f6DLXE2AQQ2oFbM5xZoBYfSMYfPH8LGKuhvw-UI7pYX_8dPvBBIjsFuxekJYyhmmomHCbZV5UlzjGZsGuYoHcO19zPCUdPu-3bucKOAXKkbzBjknI3H9j68tIa6jD1qtSuI_3LGpbtHwy8-6Gg6PdyKv2CHBEjsiiG1vcsYPH3q2HAlVXWm35brG2oqEBl4DLqeSIexf_EWS7vMEOsNhu11mEzT-jQZEDAkUH39nOj5LFaveRTLC7ULh7qCoxK7fc2TAo29zWrbJml5ZnFYM1Fx42gtN3VXAe2_nYcoRqKR1J5X7wnaHsY39QUu0qp0B_fmGCdGjpS0YYRPTGe-X6nGBVpWb4_fwp1L94qf8nX1UsxoulQ_o5Yu6jb9HqhFN2RXfQIdChge_B9hAKsuQRADniHuFpcL2nQythNEkhVa_BJilbOi7M0Sxmpo40CWnplePoycR245XPwhIDQUEQd5R08cl5dAZjfb5BTxMlGdO_DOTwFzTvDhoSw61gT_FddmsWJNtqWnzL_3vDXJkI35Sronfgr0jwT_PRY4HEflo37TmIpno7HsqpJjNrMzkf_wQSj4aZkcn6vZBbb-PO71-LYw7BxdJjbVsZYa1cpQBBcPb15IJ5Kq2YmwKH_pHlxHlAM5cVLx-laqebFW60fmyOo-sXXDTPs4rY53KHRjmxAj1NATlclOVYMWccwCKqb6HgKgLC5KvHdvaWDlH4O3GowPIHtqNHVzl3gSyapUgLABGqc5vUt2wYwADMR1fM7MuSDwB8QMAON-WrIUds2fYFSo__tVoQj1xwbizqIEnYH9Mh_0fSpXYbCACVWrHU9IifVahOJgHGhPF6St50U-pJWR0LWcjZp2UFL2IhnPbvSl3ZU58GF9brvrznwABFVHXRhEniXEnvmh4-_hjAkILr4gWNfDR976qS8GZFU7gFx9drv85fMwrKIgrJCniTgPxHnqDYeTIFgTzKWQqRL2ma1S-ZGhvApQPD7EsqaWcZ48JlkahxJ_cwXMfnL0yOOTVeuwalsQQpkPOHEO56phLuQ3S7guh4WFpwqWwqa0fxAaT_FUvk_XajFnV3pcxU2RZ8FUxprDVIXkTMiYtxnhvjzJwPtWJLj4oNrhCUekG_hItsG7M9EAbsB31-KG4_KntIQ3FjkBGUSf4nIegaXtIzPTMccSB2XaWPra5zwZ2ajEUJz4rB6dmLeZpSdFCQaXObWCPz-0lmY4IAM0JpiO78pT5YDg-eDf4JkvwuU6l-BTY5-YV3BY-ZW9vUHO_b"
+                                                :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiRVJQSEpselBYbVVTUW9MNkhYZ1pwNkZNdUZPYXBNMi14MGgtWHpYWTdHdyIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6ZmFsc2V9"
+                                                :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LVJAAAAAI8zYMLNGwrBT_4HlcXSY44D_zp2Gk4WdK1sQwWGlDXA7unChhcsIpu5G0i0raFAwIY0FwMTBczltKJ6iNf-copfWmJ953G0tA538YeYDBJPn-gy1xNgEENqBWzOcWaAWH0jGHzx_Cxirob8PlCO6WF__HT7wQSI7BbsXpCWMoZpqJhwm2VeVJc4xmbBrmKB3DtfczwlHT7vt27nCjgFypG8wY5JyNx_Y-vLSGuow9arUriP9yxqW7R8MvPuhoOj3cir9ghwRI7Iohtb3LGDx96thwJVV1pt-W6xtqKhAZeAy6nkiHsX_xFku7zBDrDYbtdZhM0_o0GRAwJFB9_Zzo-SxWr3kUywu1C4e6gqMSu33NkwKNvc1q2yZpeWZxWDNRceNoLTd1VwHtv52HKEaikdSeV-8J2h7GN_UFLtKqdAf35hgnRo6UtGGET0xnvl-pxgVaVm-P38KdS_eKn_J19VLMaLpUP6OWLuo2_R6oRTdkV30CHQoYHvwfYQCrLkEQA54h7haXC9p0MrYTRJIVWvwSYpWzouzNEsZqaONAlp6ZXj6MnEduOVz8ISA0FBEHeUdPHJeXQGY32-QU8TJRnTvwzk8Bc07w4aEsOtYE_xXXZrFiTbalp8y_97w1yZCN-Uq6J34K9I8E_z0WOBxH5aN-05iKZ6Ox7KqSYzazM5H_8EEo-GmZHJ-r2QW2_jzu9fi2MOwcXSY21bGWGtXKUAQXD29eSCeSqtmJsCh_6R5cR5QDOXFS8fpWqnmxVutH5sjqPrF1w0z7OK2Odyh0Y5sQI9TQE5XJTlWDFnHMAiqm-h4CoCwuSrx3b2lg5R-DtxqMDyB7ajR1c5d4EsmqVICwARqnOb1LdsGMAAzEdXzOzLkg8AfEDADjflqyFHbNn2BUqP_7VaEI9ccG4s6iBJ2B_TIf9H0qV2GwgAlVqx1PSIn1WoTiYBxoTxekredFPqSVkdC1nI2adlBS9iIZz270pd2VOfBhfW676858AARVR10YRJ4lxJ75oePv4YwJCC6-IFjXw0fe-qkvBmRVO4BcfXa7_OXzMKyiIKyQp4k4D8R56g2HkyBYE8ylkKkS9pmtUvmRobwKUDw-xLKmlnGePCZZGocSf3MFzH5y9Mjjk1XrsGpbEEKZDzhxDueqYS7kN0u4LoeFhacKlsKmtH8QGk_xVL5P12oxZ1d6XMVNkWfBVMaaw1SF5EzImLcZ4b48ycD7ViS4-KDa4QlHpBv4SLbBuzPRAG7Ad9fihuPyp7SENxY5ARlEn-JyHoGl7SMz0zHHEgdl2lj62uc8GdmoxFCc-KwenZi3maUnRQkGlzm1gj8_tJZmOCADNCaYju_KU-WA4Png3-CZL8LlOpfgU2OfmFdwWPmVvb1Bzv26UBAgMmIAEhWCA7gXa3UESJzFkwRteYirt5BadC3mrCzcdIqHPGY-kMsSJYIBQ21e3Jp18jmZ7vnVlQpcJFVRTuEBQIRyD4QaBrgooR"}
+                                       :get {:challenge "7x3rpW3OSPZ0pEfM9juVmSWM6HZI5cOW8u8ModpGDjs"
+                                             :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiN3gzcnBXM09TUFowcEVmTTlqdVZtU1dNNkhaSTVjT1c4dThNb2RwR0RqcyIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6ZmFsc2V9"
+                                             :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LUNAAAAAA"
+                                             :signature "MEUCID7O-D-xKgyueEEFX5-HEDqZ_RS0JBlLvwbEYj0-5uP9AiEA0qzjRtsmKxN0prcPqlH1GKQt3KE6QSXOb1BSp1usn7Y"}}
+       :packed-rs256 {:algorithm -257
+                      :key {:n "A_____________________________________________________________________________________________________________________________________________________________________________________________________________________f_________________________________________________________________________________________________________________________________________________________gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
+                            :e "AQAB"}
+                      :create {:challenge "vqjwdwAJvVfywN9v6p90Oifkthu-kjyGLHqtep_I5KY"
+                               :credential-id "mSoYrMg_Z1M2AMETiktMS9I23hNinPAl7RfLALALdN8"
+                               :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidnFqd2R3QUp2VmZ5d045djZwOTBPaWZrdGh1LWtqeUdMSHF0ZXBfSTVLWSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6ZmFsc2V9"
+                               :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LVdAAAAAEKPiHgpi5hio2rYx1J7_vIAIJkqGKzIP2dTNgDBE4pLTEvSNt4TYpzwJe0XywCwC3TfpAEDAzkBACBZAbQD____________________________________________________________________________________________________________________________________________________________________________________________________________________9_________________________________________________________________________________________________________________________________________________________-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABIUMBAAE"}
+                      :get {:challenge "KV9Z9fqP5ixayp4nYmx4yNo3aubYzS3SmuutYB4bxMU"
+                            :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiS1Y5WjlmcVA1aXhheXA0bllteDR5Tm8zYXViWXpTM1NtdXV0WUI0YnhNVSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5vcmciLCJjcm9zc09yaWdpbiI6ZmFsc2V9"
+                            :authenticator-data "v6vDdDKViwYzYNOtZGHJxHNa5_jt1GWSpeDwFFKy5LUZAAAAAA"
+                            :signature "AQY9UtfDm01DL8cGPF2T5YK9yxaInNcfiI1n2IDqcwpChJjTvI4e4R8rHsvmwpKxGMVf-q3e-oytClTdE3xR8e7Gc_G7bE0XidaCaiIrItD1hfyQH9yTMhLledGZuJ1nKqRIkTM-ahNVU2Al6CslWQJWw1OCKbVXNwg7L2uTd-SeJHLxGVL3n90NoYC1_9kBtASajwgbtAcRvvdsYq7ZQ1cfLQV1MEy1SdaNiJL5UIajD5Nxau6Bj43AbpbA1eDtTPqf2Hc9kEZLaM8UD3mGZm_5yeMwKs0FNdYNdp9GXiq1fviqvIn8z-97oypkFUqLPSa-Ipj0cLjMU3fb49_UsLRfjwHmO95s_Ha2J3H5twqifPQBUsrZOqWs14T9S5D2duLqgo0L8kAK67quQVPlg49Tf4i2IoNGeCqTqJm-Zux33kWz788xHaYyHJLmsM0Rv-ZTvz6YzujjQfAtZ9u2-cmNnoF4CQz7W3D7xtVBWZrHlK4vHU3hKG7I3owtr3sdFchDjpDZJN9cGQRSIKTIQ4wbl5u-AWzz0O7sI8OZnUiCzGRbd23pMHVmEs3G3TmBYP8Cpg"}}}
+ :browsers {:chrome {:algorithm -7
+                     :create {:challenge "6Qov4neL1ZlDa7G000ZAxoowGhqnbr7RC6HzcokXQLo"
+                              :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiNlFvdjRuZUwxWmxEYTdHMDAwWkF4b293R2hxbmJyN1JDNkh6Y29rWFFMbyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mzk5OSIsImNyb3NzT3JpZ2luIjpmYWxzZX0"
+                              :authenticator-data "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAILpa6PCYPLQolvZ7evCy5z2DifZo-5XL_AHSqkheMwkvpQECAyYgASFYICrM42FFJBY6HeZRnCNLmna4bbgq29Xv5_ufyJj4phUWIlggZkk9iU2Iahc85C9UocBNuiBCYIEXWNTbks--GArK5_4"
+                              :credential-id "ulro8Jg8tCiW9nt68LLnPYOJ9mj7lcv8AdKqSF4zCS8"
+                              :public-key "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKszjYUUkFjod5lGcI0uadrhtuCrb1e_n-5_ImPimFRZmST2JTYhqFzzkL1ShwE26IEJggRdY1NuSz74YCsrn_g"}
+                     :get {:challenge "Zjc9sSGkdOCmBoWy17gTPA0Ox6QHS3Ftks7RVeuTx4I"
+                           :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiWmpjOXNTR2tkT0NtQm9XeTE3Z1RQQTBPeDZRSFMzRnRrczdSVmV1VHg0SSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mzk5OSIsImNyb3NzT3JpZ2luIjpmYWxzZX0"
+                           :authenticator-data "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg"
+                           :signature "MEQCIF9eZE9hL2OG9swRnKDdPlBkLNXzK6pwDMJkxDCwjMReAiBIkB2OxRrrIHB0HeLg_vBz46UoSTCvSpCFS3fW7E6RpQ"
+                           :user-handle "FbSVusso_IXlM8cfchlBiA"}}
+            :firefox {:algorithm -7
+                      :create {:challenge "HTSYdx5hKMhECKV6Zz7IU14mnDsEtYaagaP21ySF_f4"
+                               :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiSFRTWWR4NWhLTWhFQ0tWNlp6N0lVMTRtbkRzRXRZYWFnYVAyMXlTRl9mNCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mzk5OSIsImNyb3NzT3JpZ2luIjpmYWxzZX0"
+                               :authenticator-data "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NdAAAAAPv8MAcVTk7MjAtuAgVX170AFOd-8gxoNb06ewvXFfGPlszYuEdBpQECAyYgASFYIGjwf09h6erlaBFV91gBWv535xK_R06uSI5Te-aFyWykIlggm_XxD65J4LJCJE_rsebLSp2ER3JMg0s5wbZARnUNznc"
+                               :credential-id "537yDGg1vTp7C9cV8Y-WzNi4R0E"
+                               :public-key "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaPB_T2Hp6uVoEVX3WAFa_nfnEr9HTq5IjlN75oXJbKSb9fEPrkngskIkT-ux5stKnYRHckyDSznBtkBGdQ3Odw"}
+                      :get {:challenge "RoUXpc_1PLyzGt9bzY1vy4zOEqAaZAlzCwqsmbA8u3U"
+                            :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUm9VWHBjXzFQTHl6R3Q5YnpZMXZ5NHpPRXFBYVpBbHpDd3FzbWJBOHUzVSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mzk5OSIsImNyb3NzT3JpZ2luIjpmYWxzZX0"
+                            :authenticator-data "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MdAAAAAA"
+                            :signature "MEQCIFu-S0daMTWqQlEW7scIEMcaCXa-ENgLaTRhH2wpYTmfAiBczJba4wR2xjXw3pyC71pudwTITMkKYeO0_Vck4GfkYg"
+                            :user-handle "kMIu52dZYKpNuEuaPftFmg"}}
+            :safari {:algorithm -7
+                     :create {:challenge "k7bR3ARoTeFTyOiFRhh46dE-1U_qG7vpVJKOH6N2WsQ"
+                              :client-data "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiazdiUjNBUm9UZUZUeU9pRlJoaDQ2ZEUtMVVfcUc3dnBWSktPSDZOMldzUSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mzk5OSIsImNyb3NzT3JpZ2luIjpmYWxzZX0"
+                              :authenticator-data "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NdAAAAAPv8MAcVTk7MjAtuAgVX170AFFIktQhdj_jJFBzX52RAZRM9GZmOpQECAyYgASFYIOtt5QjJDt4muJ2aSXlYvuj87tDUkAOlk8x7LQKPB2GWIlgghgJtK532lphAnF85pXGCmSgYA1v5cNUMVWtYa9VnMGQ"
+                              :credential-id "UiS1CF2P-MkUHNfnZEBlEz0ZmY4"
+                              :public-key "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE623lCMkO3ia4nZpJeVi-6Pzu0NSQA6WTzHstAo8HYZaGAm0rnfaWmECcXzmlcYKZKBgDW_lw1QxVa1hr1WcwZA"}
+                     :get {:challenge "sVJTQeEXMq7z47jRv39mZ1EaXBVEDgQfPVhIdPXhs0A"
+                           :client-data "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoic1ZKVFFlRVhNcTd6NDdqUnYzOW1aMUVhWEJWRURnUWZQVmhJZFBYaHMwQSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mzk5OSIsImNyb3NzT3JpZ2luIjpmYWxzZX0"
+                           :authenticator-data "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MdAAAAAA"
+                           :signature "MEUCIGTF3cpZI2dNyjPP58Ls71wnsbYMr-jNrQQxLe6GZWk0AiEAqsguhIk6HK3uR92HmzFVqFt_VTs0VhPiADc-euWw8Bo"
+                           :user-handle "5ImwRyJ1xYTMIb_8F8SlkQ"}}}}
