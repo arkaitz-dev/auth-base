@@ -6,6 +6,17 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
+## 0.24.0 — unreleased
+
+- **Changed:** a "sign out everywhere" pressed from a session that was already over lands on
+  the sign-in page, which says that nothing was done and to sign in and press again. It used
+  to land on `:after-logout`, as if everybody had been signed out, while whoever had ended
+  that session kept theirs. It still revokes nobody, and a live session lands where it did.
+  **Nothing to do** with the standard page, or a view that calls `auth-web/notice`. **A
+  sign-in view of your own that does not** gives `:already-signed-out?` a sentence.
+- **Added:** `:already-signed-out? true` in the sign-in form's state, under a `:revoke-path`,
+  and the string `:ab/already-signed-out` in both languages.
+
 ## 0.23.0 — 2026-12-28
 
 - **Changed:** `re-establish` ends the session, where it kept it, when the subject had been

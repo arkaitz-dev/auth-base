@@ -31,7 +31,7 @@ test belongs in the host.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/auth-base {:mvn/version "0.23.0"}
+dev.arkaitz/auth-base {:mvn/version "0.24.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/auth-base {:git/url "https://github.com/arkaitz-dev/auth-base"
@@ -135,7 +135,9 @@ sign-in view like the one below, which draws its form for whatever it does not
 recognise, can never draw it on the addresses page, where it would post an address to
 add. That is the whole of what this module knows about pages. `{:limited? true}` is the
 form refused by the rate limit, answered with status 429: give it a sentence, or the
-person sees the ordinary form and no reason.
+person sees the ordinary form and no reason. Under a `:revoke-path` the form's state may
+also carry `:already-signed-out? true` (since 0.24.0): a "sign out everywhere" that did
+nothing, which needs its sentence too; see "Signing out", below.
 
 `{:confirm? true}` is what opening a link shows (since 0.8.0): one button, whose POST
 signs in. **No GET redeems**, because a GET is what a mail gateway's link scanner sends
@@ -188,7 +190,7 @@ which belongs to your stack, so your login view emits the field.
 
 ```clojure
 {:deps {dev.arkaitz/web-base  {:mvn/version "0.37.0"}
-        dev.arkaitz/auth-base {:mvn/version "0.23.0"}}}
+        dev.arkaitz/auth-base {:mvn/version "0.24.0"}}}
 ```
 
 ```clojure
@@ -286,6 +288,18 @@ logged, with its stack and nothing from the request, and the session is ended al
 same (`:on-logout` since 0.10.0, `:on-revoke` since 0.11.0): the sign-out and the
 revocation are the security acts, and a host's record of a device is not. An interrupt
 and an `Error` pass, and a `revoke!` that fails still fails the request.
+
+**"Sign out everywhere" from a session that was already over signs out nobody.** That
+session names nobody any more, and one that could still revoke would let whoever holds an
+old cookie sign the person out for ever. The browser then lands on the sign-in page, and
+not on `:after-logout`, with `:already-signed-out? true` in the view's state (since
+0.24.0): whoever ended that session may still have theirs, so the person has to sign in and
+press again, and the standard page says so. **A view of your own** calls
+`(auth-web/notice request state)` or gives the flag a sentence, or that person believes
+everybody is out. The sentence says "the same account" because an address removed from it
+no longer signs in to it: where `:on-unknown` registers, it opens a new, empty one, and
+pressing there ends nothing of the first. A double click may show it too, after a first
+press that worked.
 
 ### Wiring it with Integrant
 
@@ -792,7 +806,7 @@ something to name when there is no local identity at all.
 | `:identifiers-view` | `(fn [request state])` → a `:body`, handed the addresses page's three states — `:identifiers?` (with `:limited?` when adding is refused), `:attach-confirm?`, `:attach-elsewhere?` (since 0.19.0); required under `:identifiers-path`, and the plugin defaults it to `auth-web/view` |
 | `:login-path` | where the form lives (required) |
 | `:logout-path` | where the logout POST goes (default `/logout`) |
-| `:revoke-path` | a POST that signs the subject out everywhere, landing on `:after-logout` (since 0.9.0; default none) |
+| `:revoke-path` | a POST that signs the subject out everywhere, landing on `:after-logout` (since 0.9.0; default none). From a session already over it signs out nobody and lands on the sign-in page, whose state carries `:already-signed-out? true` (since 0.24.0) |
 | `:on-logout` | `(fn [request])`, before a logout ends the session (since 0.9.0); an exception it throws is logged and the session ended all the same (since 0.10.0) |
 | `:on-revoke` | `(fn [request subject])`, after `revoke!` and before this session ends (since 0.9.0), on the `:revoke-path` POST only — never on a `revoke!` you call yourself; `subject` may be a bootstrap identity's map, see `auth/account?`; an exception it throws is logged and the session ended all the same (since 0.11.0) |
 | `:after-login` | where a redeemed link lands (default `/`) — except the first sign-in, the one that registers an account under an `:identifiers-path`, which lands on that page with `?ab=welcome` unless `:welcome?` says otherwise; the next sign-in lands here |
@@ -874,7 +888,9 @@ with. Since 0.9.0 it walks the pages as a person does, over web-base's test brow
 `(abt/sign-in browser "ada@x.test" (abt/mailbox-reader ceremony box))` — login page,
 form, link opened, its button pressed — throwing, with the identifier and where the
 form landed, if no link can be read or the link signs nobody in; then `open-link` and
-`(abt/sign-out b {:everywhere? true :revoke-path "…"})`. Over the JDBC store read the
+`(abt/sign-out b {:everywhere? true :revoke-path "…"})`. `view-states` holds the states and
+not what one may carry besides: under a `:revoke-path`, render the form with
+`:already-signed-out? true` as well. Over the JDBC store read the
 token with `#(auth-jdbc/latest-challenge-token ds (auth/normalise ceremony %))`. It is
 for tests; nothing on a request path needs it.
 

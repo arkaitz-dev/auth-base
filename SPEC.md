@@ -441,6 +441,18 @@ one moment stays open: a redemption that registers its account through `:on-unkn
 the generation once the hook has answered and been checked, so a revocation of that account
 between its making and that read is not caught.
 
+**Amended 2026-12-28 (0.24.0): a revocation that did nothing says so.** The "sign out
+everywhere" POST revokes the subject its session names, and a session already over names
+nobody: nothing was revoked, and the answer was the same as after a success. Whoever took
+over an account could bring that about by removing an address or the passkeys just before:
+the owner was signed out, pressed, believed everybody was out, and the other session went
+on. It still revokes nothing, because a dead session that could would let the holder of an
+old cookie sign the person out for ever; what changed is the answer, which lands on the
+sign-in page with `:already-signed-out? true` in its state. The page says that nothing was
+done and what to do, and not whether the others are still in: the same request comes from a
+double click whose first press worked, and from a tab left open after a sign-out, and
+nothing in it tells the three apart.
+
 ## 11 · Anti-enumeration, and the rate limit
 
 Settled in the first consumer's log and inherited here without change:
