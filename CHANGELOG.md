@@ -6,7 +6,7 @@ opens with **Breaking** or **Changed**, says what a host must change or will not
 the README says "since" beside the behaviour. Every release is on Clojars as
 `dev.arkaitz/auth-base` and tagged `vX.Y.Z`.
 
-## 0.23.0 — unreleased
+## 0.23.0 — 2026-12-28
 
 - **Changed:** `re-establish` ends the session, where it kept it, when the subject had been
   revoked by somebody else since that session was written. **To notice:** two removals sent at
