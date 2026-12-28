@@ -29,6 +29,11 @@
   `:passkey-failed? true` after one that signed nobody in; the addresses page's carries
   `:passkey` and `:passkeys`. A view that reads neither is the page it was.
 
+  Under a `:revoke-path` the form's state carries `:already-signed-out? true` (since
+  0.24.0) after a \"sign out everywhere\" pressed from a session that was already over: it
+  revoked nobody, and a view of the host's own has to say so. It is
+  never there for somebody signed in.
+
   Three details are security, not ergonomics:
 
   **No GET redeems, and the page that carries the token sends no Referer.** Opening a
@@ -266,7 +271,10 @@
     :login-path    where the form lives (required)
     :logout-path   where the logout POST goes (default \"/logout\")
     :revoke-path   where a POST signs the subject out everywhere — `revoke!`, then this
-                   session ended — landing on `:after-logout` (default: no such route)
+                   session ended — landing on `:after-logout` (default: no such route).
+                   From a session that names nobody any more it revokes nothing and
+                   lands on the sign-in page, whose state says so with
+                   `:already-signed-out? true` (since 0.24.0)
     :after-login   where a redeemed link lands (default \"/\") — except the sign-in that
                    registers an account under an `:identifiers-path`, which lands on the
                    welcome below unless `:welcome?` says otherwise
@@ -453,8 +461,12 @@
      :form
      (fn [request]
        (let [page (no-store (response/response (render request (cond-> (state-of request)
-                                                                            (and passkeys (= "passkey-failed" (flag request)))
-                                                                            (assoc :passkey-failed? true)))))]
+                                                                 (and passkeys (= "passkey-failed" (flag request)))
+                                                                 (assoc :passkey-failed? true)
+                                                                 (and revoke-path (= "already-signed-out" (flag request))
+                                                                      ;; Untrue for whoever has signed in since.
+                                                                      (nil? (subject-of request)))
+                                                                 (assoc :already-signed-out? true)))))]
          ;; Remembered in the session the sign-in continues in, so the redemption can
          ;; return there: an `:ab/` key, which `:keep-session` never carries past it.
          ;; A live session keeps it too: signing in again, for the recency the addresses
@@ -661,12 +673,15 @@
           (assoc :revoke
                  ;; The subject this session names, asked of the store as every request
                  ;; asks it: a session already revoked names nobody, and revoking again
-                 ;; would end every session the subject has opened since.
+                 ;; would end every session the subject has opened since. Nothing was done,
+                 ;; so the answer is not a sign-out's: whoever pressed it believes everybody
+                 ;; is out, and the sign-in page is where they can make it so.
                  (fn [request]
-                   (when-some [subject (subject-of request)]
-                     (ceremony/revoke! ceremony subject)
-                     (when on-revoke (run-hook! ":on-revoke" "the session is ended all the same" #(on-revoke request subject))))
-                   (signed-out)))))))
+                   (if-some [subject (subject-of request)]
+                     (do (ceremony/revoke! ceremony subject)
+                         (when on-revoke (run-hook! ":on-revoke" "the session is ended all the same" #(on-revoke request subject)))
+                         (signed-out))
+                     (no-store (session/end (response/redirect (str login-path "?ab=already-signed-out") :see-other))))))))))
 
 (defn routes
   "The same handlers as reitit route data, so a host composes them with

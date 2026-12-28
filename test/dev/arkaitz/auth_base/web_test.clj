@@ -61,10 +61,15 @@
                   held [[] [{:ab/credential-id "ID" :ab/created-at 86400000}]]]
               (cond-> (assoc addresses :recent? recent? :passkey passkey :passkeys held) flag (assoc flag true))))))
 
+(def ^:private already-signed-out
+  "The sign-in form after a \"sign out everywhere\" from a session already over."
+  {:action "/login" :field "identifier" :already-signed-out? true})
+
 (def ^:private addresses #{"a@x.test" "b@x.test" "https://x.test/link" "1970-01-02" "3"})
 
 (deftest every-word-of-every-standard-page-comes-from-the-dictionary
   (let [pages (concat (map #(web/view anonymous %) (abt/view-states))
+                      [(web/view anonymous already-signed-out)]
                       (map #(web/view signed-in %) identifiers-states)
                       (map #(web/view signed-in %) passkey-pages)
                       [(web/identity signed-in {:revoke-path "/everywhere" :identifiers-path "/addresses"})
@@ -163,6 +168,15 @@
                         :stylesheets ["/host.css"]
                         :routes      [["/" {:get (fn [_] {:status 200 :body [:p "home"]})}]]
                         :plugins     [(web/plugin ceremony (merge {:layouts [layout]} opts))]})})))
+
+(deftest a-sign-out-everywhere-that-did-nothing-is-announced-in-the-readers-language
+  (let [{:keys [app]} (host {:revoke-path "/everywhere"})]
+    (is (= {"en" ["You were already signed out here, so nothing else was done. To be sure every other session is ended, sign in to the same account and choose “Sign out everywhere” again."]
+            "es" ["Aquí ya no tenías la sesión abierta, así que no se ha hecho nada más. Para asegurarte de que se cierran todas las demás, entra en la misma cuenta y vuelve a pulsar «Salir en todas partes»."]}
+           (into {} (for [lang ["en" "es"]
+                          :let [page (wbt/visit (wbt/browser app) :get "/login?ab=already-signed-out" nil {:headers {"accept-language" lang}})]]
+                      [lang (mapv second (re-seq #"<p class=\"ab-notice ab-notice-error\" role=\"alert\"><strong>([^<]*)</strong></p>"
+                                                 (str (get-in page [:response :body]))))]))))))
 
 (deftest the-sign-in-email-speaks-the-requests-language-and-carries-the-link-verbatim
   ;; A link whose token holds what Tempura would read as formatting: `_`, `%1`, `**`.

@@ -236,6 +236,39 @@
       (is (= [303 "/addresses"] (answered (post (wbt/visit gone :get "/login") "/addresses/passkeys/remove" {}))) "no longer recent, nothing is removed")
       (is (= 1 (store/generation (:inner h) ada)) "nor revoked"))))
 
+(deftest a-sign-out-everywhere-from-a-session-already-over-does-nothing-and-says-so
+  ;; Whoever took over the account ends the owner's session first, by removing the
+  ;; passkeys; the owner then presses \"sign out everywhere\" on the page still open.
+  (let [{:keys [app ceremony box sessions inner] :as h} (with-a-passkey {:revoke-path "/everywhere"})
+        there    (signed-in h "ada@x.test")
+        owner    (signed-in h "ada@x.test")
+        k        (get-in owner [:jar "ring-session"])
+        in?      (landed owner "/private")
+        intruder (post there "/addresses/passkeys/remove" {}) ; its answer changes its cookie
+        says     (fn [b] (mapv second (re-seq #"<p class=\"ab-notice ab-notice-error\" role=\"alert\"><strong>([^<]*)</strong></p>" (body b))))
+        notice   ["You were already signed out here, so nothing else was done. To be sure every other session is ended, sign in to the same account and choose “Sign out everywhere” again."]]
+    (is (= [[200 "/private"] [303 "/addresses?ab=passkeys-removed"]] [in? (answered intruder)])
+        "witness: the owner was in, and the other browser put them out")
+    (is (= [1 0 true] [(store/generation inner ada) (:ab/generation (@sessions k)) (some? (:token owner))])
+        "witness: the owner's session is still stored, over, with the token of its page")
+    (let [pressed (post owner "/everywhere" {})
+          page    (wbt/visit pressed :get (wbt/location (:response pressed)))]
+      (is (= [303 "/login?ab=already-signed-out"] (answered pressed)))
+      (is (= [1 false] [(store/generation inner ada) (contains? @sessions k)]) "nobody was revoked, and the dead session is gone")
+      (is (= [200 "/private"] (landed intruder "/private")) "the other browser is still in")
+      (is (= notice (says page)) "which is what the page must not let the owner overlook")
+      (let [in  (abt/sign-in page "ada@x.test" (abt/mailbox-reader ceremony box))
+            _   (is (= [] (says (wbt/visit in :get "/login?ab=already-signed-out"))) "nobody signed in is told they are out")
+            out (wbt/visit (wbt/visit in :get "/addresses") :post "/everywhere")]
+        (is (= [200 "/login" []] [(get-in out [:response :status]) (:path out) (says out)]) "signed in again, it is an ordinary sign-out")
+        (is (= [2 [200 "/login?next=%2Fprivate"]] [(store/generation inner ada) (landed intruder "/private")]) "and the other browser is out")))
+    ;; A tab left open after an ordinary sign-out: no session, and the token of the old one.
+    (let [out (abt/sign-out (signed-in h "ada@x.test"))]
+      (is (= [true nil] [(some? (:token out)) (@sessions (get-in out [:jar "ring-session"]))]) "witness: a stale token, and no session")
+      (is (= [303 "/login?ab=already-signed-out"] (answered (post out "/everywhere" {}))))
+      (is (= 403 (get-in (wbt/visit out :post "/everywhere" {} {:follow? false :headers {"sec-fetch-site" "cross-site"}}) [:response :status]))
+          "control: the same press from another site is refused, so the check is on"))))
+
 (deftest a-bootstrap-identity-has-no-passkeys--and-is-never-a-500
   (let [{:keys [log] :as h} (host) b (signed-in h "root@x.test")
         page (wbt/visit b :get "/addresses")]

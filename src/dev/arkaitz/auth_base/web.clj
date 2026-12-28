@@ -67,6 +67,7 @@
              :sign-in             "Sign in"
              :sign-out            "Sign out"
              :sign-out-everywhere "Sign out everywhere"
+             :already-signed-out  "You were already signed out here, so nothing else was done. To be sure every other session is ended, sign in to the same account and choose “Sign out everywhere” again."
              :mail-subject        "Your sign-in link"
              :mail-body           "Open this link to sign in. It works once, for a few minutes. If you did not ask for it, nobody can use it without this mailbox: ignore this message."
              :addresses           "Addresses"
@@ -124,6 +125,7 @@
              :sign-in             "Entrar"
              :sign-out            "Salir"
              :sign-out-everywhere "Salir en todas partes"
+             :already-signed-out  "Aquí ya no tenías la sesión abierta, así que no se ha hecho nada más. Para asegurarte de que se cierran todas las demás, entra en la misma cuenta y vuelve a pulsar «Salir en todas partes»."
              :mail-subject        "Tu enlace para entrar"
              :mail-body           "Abre este enlace para entrar. Sirve una sola vez y durante unos minutos. Si no lo has pedido, nadie puede usarlo sin este buzón: ignora este mensaje."
              :addresses           "Direcciones"
@@ -227,17 +229,19 @@
         sent? "sent" spent? "spent" limited? "limited" confirm? "confirm" :else "form"))
 
 (defn notice
-  "The line a state other than the form's carries, or nil: `.ab-notice-ok` for a sent
-  link, `.ab-notice-error` for a spent one or a refusal. An error is `role=alert`, so a
+  "The line a state has to say above its form, or nil: `.ab-notice-ok` for a sent
+  link, `.ab-notice-error` for a spent one, a refusal, or a \"sign out everywhere\" that
+  found its session already over (since 0.24.0). An error is `role=alert`, so a
   screen reader announces it."
   [request state]
   (when-let [[kind k] (cond (:sent? state)    [:ok :sent]
                             (:spent? state)   [:error :spent]
                             (:passkey-failed? state) [:error :passkey-failed]
+                            (:already-signed-out? state) [:error :already-signed-out]
                             (:limited? state) [:error :limited])]
     [:p {:class (str "ab-notice ab-notice-" (name kind)) :role (if (= :ok kind) "status" "alert")}
      [:strong (t request k)]
-     (when-let [detail (when-not (= :passkey-failed k) (not-empty (t request (keyword (str (name k) "-detail")))))]
+     (when-let [detail (when-not (#{:passkey-failed :already-signed-out} k) (not-empty (t request (keyword (str (name k) "-detail")))))]
        (list " " detail))]))
 
 (defn sign-in-form

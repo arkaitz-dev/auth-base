@@ -79,20 +79,26 @@
 
 (deftest the-login-page-renders-the-hosts-view-with-the-state-the-query-says
   (let [{:keys [form]} (fixture {})]
-    (doseq [[query expected]
+    (doseq [[query expected revoke-path]
             [[nil            {:action "/login" :field "identifier"}]
              ["ab=sent"      {:sent? true :action "/login" :field "identifier"}]
              ["ab=spent"     {:spent? true :action "/login" :field "identifier"}]
              ["ab=nonsense"  {:action "/login" :field "identifier"}]
-             ["other=sent"   {:action "/login" :field "identifier"}]]]
+             ["other=sent"   {:action "/login" :field "identifier"}]
+             ;; The answer of a route this host does not have says nothing here.
+             ["ab=already-signed-out" {:action "/login" :field "identifier"}]
+             ["ab=already-signed-out" {:already-signed-out? true :action "/login" :field "identifier"} "/everywhere"]
+             [nil            {:action "/login" :field "identifier"} "/everywhere"]
+             ["ab=sent"      {:sent? true :action "/login" :field "identifier"} "/everywhere"]
+             ["ab=nonsense"  {:action "/login" :field "identifier"} "/everywhere"]]]
       (let [seen (atom ::never)
             {:keys [form]} (fixture {:views nil})
             form (:form (handlers/handlers (:ceremony (fixture {}))
                                            {:view (fn [_ state] (reset! seen state) "<page>")
-                                            :login-path "/login"}))
+                                            :login-path "/login" :revoke-path revoke-path}))
             response (form (assoc (mock/request :get "/login") :query-string query))]
         (is (= expected @seen)
-            (str "the view was told the state, for " (pr-str query)))
+            (str "the view was told the state, for " (pr-str query) " and :revoke-path " (pr-str revoke-path)))
         (is (= {:status 200 :headers {"Cache-Control" "no-store"} :body "<page>"} response)
             (str "and its body is the response, uncached, for " (pr-str query)))))))
 
@@ -611,7 +617,8 @@
         _        (reset! subject-now (session/subject-fn ceremony))
         request  (signed-in f "ada@x.test" "/everywhere")
         other    (signed-in f "ada@x.test" "/")
-        subject  (session/subject-fn ceremony)]
+        subject  (session/subject-fn ceremony)
+        nothing-done {:status 303 :headers {"Location" "/login?ab=already-signed-out" "Cache-Control" "no-store"} :body ""}]
     (is (= {:id 1} (subject request) (subject other)) "witness: both sessions name the subject before")
     (let [response (revoke request)]
       (is (= {:status 303 :headers {"Location" "/bye" "Cache-Control" "no-store"} :body ""}
@@ -626,7 +633,22 @@
     (let [response (revoke request)]
       (is (= [nil []] [(first (filter #{:bump-generation!} (abt/calls log))) @seen])
           "a session already revoked names nobody: no second revocation, no call to the host")
-      (is (= [:session nil] (find response :session)) "yet it is still signed out"))))
+      (is (= [:session nil] (find response :session)) "yet it is still signed out")
+      (is (= nothing-done (dissoc response :session))
+          "and the answer is not a sign-out's: it lands where the page says nothing was done")
+      (is (= [:generation] (abt/calls log)) "the store was asked whose session it was, and nothing more"))
+    (reset! log [])
+    (let [response (revoke (mock/request :post "/everywhere"))]
+      (is (= [nothing-done [:session nil] [] []]
+             [(dissoc response :session) (find response :session) (abt/calls log) @seen])
+          "a browser with no session at all is answered the same"))
+    (is (= "/entrar?ab=already-signed-out"
+           (get-in ((:revoke (handlers/handlers ceremony {:view (fn [_ _]) :login-path "/entrar" :revoke-path "/everywhere"})) request)
+                   [:headers "Location"]))
+        "wherever the host's sign-in page is")
+    (let [later (signed-in f "ada@x.test" "/")]
+      (revoke request)
+      (is (= {:id 1} (subject later)) "a session opened since survives another press of the dead one"))))
 
 (deftest without-a-revoke-path-there-is-no-revoke-handler-and-no-route
   (let [{:keys [ceremony] :as f} (fixture {})]

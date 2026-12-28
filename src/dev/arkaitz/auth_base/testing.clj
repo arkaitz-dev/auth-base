@@ -201,7 +201,8 @@
 (defn view-states
   "The five states a login view is handed, as the handlers hand them with the default
   `:login-path` and `:field`: the form, sent, spent, limited, and a link's confirmation
-  page, whose `:action` is the link itself."
+  page, whose `:action` is the link itself. What a state may carry besides is not here:
+  under a `:revoke-path`, render the form with `:already-signed-out? true` too."
   ([] (view-states {:login-path "/login" :field "identifier" :link "/login/redeem/TOKEN"}))
   ([{:keys [login-path field link]}]
    (let [form {:action login-path :field field}]
